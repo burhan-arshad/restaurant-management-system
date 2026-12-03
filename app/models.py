@@ -1,0 +1,33 @@
+from datetime import datetime, timezone
+from typing import Optional
+from pydantic import NaiveDatetime
+from sqlmodel import SQLModel, Field
+def now(): return datetime.now(timezone.utc).replace(tzinfo=None)
+class Restaurant(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    slug: str = Field(index=True, unique=True); name: str; currency: str = "EUR"
+class User(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
+    username: str; password_hash: str; role: str  # owner | kitchen
+class Category(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
+    name: str; sort: int = 0
+class Item(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
+    category_id: int = Field(foreign_key="category.id")
+    name: str; description: str = ""; price_cents: int; available: bool = True
+    model: Optional[str] = None; size_cm: Optional[int] = None; allergens: str = ""
+class Order(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
+    number: int; track_code: str = Field(index=True, unique=True)
+    channel: str; table_no: str = ""; customer_name: str = ""; note: str = ""
+    status: str = "new"; payment_method: str = "cash"; paid: bool = False
+    total_cents: int = 0; created_at: NaiveDatetime = Field(default_factory=now)
+class OrderLine(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    order_id: int = Field(foreign_key="order.id", index=True)
+    item_id: int; name: str; qty: int; price_cents: int
