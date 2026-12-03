@@ -52,3 +52,6 @@ input,select,textarea{width:100%;background:var(--card);border:2px solid var(--l
 .opt{display:flex;gap:10px;align-items:center;border:2px solid var(--line);border-radius:12px;padding:10px 12px;margin:0 0 6px;text-transform:none;letter-spacing:0;color:var(--ink);font-size:.95rem;cursor:pointer}
 .opt input{width:auto;accent-color:var(--pist)}.opt span{flex:1}.opt em{color:var(--pist);font-style:normal;font-weight:800}.opt:has(input:checked){border-color:var(--pist);background:#b8f25b14}
 .sm2{font-size:.8rem;color:var(--mut)}.tg{display:flex;align-items:center;gap:8px;font-size:.85rem;color:var(--mut)}.tg input{width:auto;accent-color:var(--pist)}
+.qrgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;margin:12px 0}
+.qrc{background:#fff;color:#14091f;border-radius:16px;padding:10px;text-align:center}.qrc img{width:100%;display:block}.qrc b{display:block;font-size:1.15rem;margin-top:4px}
+.pq{background:#fff!important}.pq .top,.pq main>*:not(#qrs),.pq #qrs>*:not(.qrgrid){display:none!important}.pq .qrgrid{grid-template-columns:repeat(3,1fr)}.pq .qrc{border:2px solid #000;break-inside:avoid}

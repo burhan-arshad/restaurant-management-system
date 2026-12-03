@@ -26,4 +26,33 @@ def test_flow():
         assert c.post(f"{S}/orders", json={"channel": "takeaway", "lines": [{"item_id": r["id"], "qty": 1, "options": pick(r)}]}).status_code == 422
         assert c.post(f"{S}/owner/items/{its['Lahmacun']['id']}/groups", json={"name": "Salsa", "options": [{"name": "Suave", "price_cents": 0}]}, headers=w).status_code == 201
         assert c.get(f"{S}/owner/report", headers=w).json()["orders"] == 2
+        assert c.post(f"{S}/orders", json={"channel": "table", "table_no": "99", "lines": [{"item_id": its["Lahmacun"]["id"], "qty": 1}]}).status_code == 422
+        assert c.put(f"{S}/owner/tables", json={"count": 3}, headers=k).status_code == 403
+        assert c.put(f"{S}/owner/tables", json={"count": 3}, headers=w).json()["tables"] == [1, 2, 3] and c.get(f"{S}/tables").json()["tables"] == [1, 2, 3]
+        assert c.put(f"{S}/owner/tables", json={"count": 60}, headers=w).status_code == 422
+        q = c.get("/r/star-kebab/qr/table/3.svg"); assert q.headers["content-type"] == "image/svg+xml" and q.text.startswith("<svg") and c.get("/r/star-kebab/qr/table/9.svg").status_code == 404
+        assert c.get("/r/star-kebab/qr/menu.svg").status_code == 200 and c.get("/r/star-kebab/t/3").status_code == 200
         assert c.get(f"{S}/staff/orders").status_code == 401
+
+def test_new_features():
+    with TestClient(app) as c:
+        su = c.post("/api/signup", json={"restaurant_name": "Café Ñandú", "email": "a@b.es", "password": "secreto123", "tables": 3}); assert su.status_code == 201
+        slug = su.json()["slug"]; assert slug == "cafe-nandu" and c.get(f"/api/r/{slug}/tables").json()["tables"] == [1, 2, 3]
+        assert c.post("/api/signup", json={"restaurant_name": "Otro", "email": "A@b.es", "password": "secreto123"}).status_code == 409
+        assert c.post("/api/signup", json={"restaurant_name": "Cafe Nandu", "email": "z@b.es", "password": "secreto123"}).json()["slug"] == "cafe-nandu-2"
+        w = {"Authorization": "Bearer " + c.post(f"/api/r/{slug}/login", json={"username": "a@b.es", "password": "secreto123"}).json()["token"]}; P = f"/api/r/{slug}"
+        assert c.post(f"{P}/owner/staff", json={"username": "cocina1", "password": "abc123", "role": "kitchen"}, headers=w).status_code == 201
+        assert c.post(f"{P}/owner/staff", json={"username": "cocina1", "password": "abc123", "role": "kitchen"}, headers=w).status_code == 409
+        sl = c.get(f"{P}/owner/staff", headers=w).json(); assert [u["role"] for u in sl] == ["owner", "kitchen"]
+        assert c.delete(f"{P}/owner/staff/{sl[0]['id']}", headers=w).status_code == 400  # ultimo propietario
+        assert c.post(f"{P}/owner/staff/{sl[1]['id']}/password", json={"password": "nueva123"}, headers=w).status_code == 200
+        assert c.post(f"{P}/login", json={"username": "cocina1", "password": "nueva123"}).status_code == 200
+        cid = c.post(f"{P}/owner/categories", json={"name": "Kebabs"}, headers=w).json()["id"]
+        assert c.post(f"{P}/owner/items", json={"category_id": cid, "name": "Kebap pollo", "price_cents": 650, "allergens": "gluten"}, headers=w).status_code == 201
+        mn = c.get(f"{P}/menu").json()["categories"][0]["items"]; assert mn[0]["price_cents"] == 650 and mn[0]["allergens"] == "gluten"
+        o = c.post(f"{P}/orders", json={"channel": "table", "table_no": "2", "lines": [{"item_id": mn[0]["id"], "qty": 1}]}).json()
+        assert c.post(f"{P}/track/{o['track_code']}/cancel").status_code == 200 and c.get(f"{P}/track/{o['track_code']}").json()["status"] == "cancelled"
+        k = {"Authorization": "Bearer " + c.post(f"{P}/login", json={"username": "cocina1", "password": "nueva123"}).json()["token"]}
+        o2 = c.post(f"{P}/orders", json={"channel": "table", "table_no": "1", "lines": [{"item_id": mn[0]["id"], "qty": 1}]}).json()
+        oid = c.get(f"{P}/staff/orders", headers=k).json()[0]["id"]; c.patch(f"{P}/staff/orders/{oid}", json={"status": "preparing"}, headers=k)
+        assert c.post(f"{P}/track/{o2['track_code']}/cancel").status_code == 409

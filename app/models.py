@@ -7,6 +7,7 @@ def now(): return datetime.now(timezone.utc).replace(tzinfo=None)
 class Restaurant(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     slug: str = Field(index=True, unique=True); name: str; currency: str = "EUR"
+    max_tables: int = Field(default=50, sa_column_kwargs={"server_default": "50"})  # limite del plan
 class User(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
@@ -42,3 +43,9 @@ class Option(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     group_id: int = Field(foreign_key="optiongroup.id", index=True)
     name: str; price_cents: int = 0
+class DiningTable(SQLModel, table=True):
+    __tablename__ = "dining_table"
+    __table_args__ = (UniqueConstraint("restaurant_id", "number"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
+    number: int

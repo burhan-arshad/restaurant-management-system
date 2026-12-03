@@ -29,6 +29,17 @@ Copy your `.glb` models from the AR demo into `static/models/` (same names, e.g.
 - **Fixes:** order numbers are unique per restaurant/day with retry; `TRUST_PROXY=1` makes the rate limit use `X-Forwarded-For` (set it on Render).
 - If you used v0.1, **delete `data.db`** once (schema changed).
 
+## Tables and QR codes (v0.3)
+In the admin panel the owner types how many tables he has and presses **Crear mesas**: every table gets its own QR (`/r/<slug>/t/<n>`) instantly, plus one general QR for the menu / takeaway. The customer never types the table number: the order is tied to the table in the QR. `Imprimir todos los QR` prints a ready sheet. The server rejects orders for tables that do not exist. The number of tables is capped by the plan limit (`restaurant.max_tables`, default 50).
+QR codes contain your public address: set `PUBLIC_URL=https://your-domain` (recommended) or `TRUST_PROXY=1` in production, then reprint the QR codes only if the domain changes.
+
+## v0.4 — automation features (no external AI)
+- **Self sign-up** (`/signup`): a new restaurant creates its own account (email + password + number of tables). Its menu URL is generated from the name. Owners log in with their email.
+- **Team accounts**: the owner adds/removes kitchen or owner users and resets passwords from the admin panel (the last owner cannot be deleted).
+- **Order cancel**: customers can cancel while the order is still `new`; staff can cancel any time. **Ready alert**: banner + sound + vibration + notification (if allowed) when the order is ready.
+- **First steps checklist** in the admin panel for new restaurants (tables, menu, kitchen user).
+Limits: the ready alert works while the page is open; real push when the phone is locked needs Web Push or WhatsApp (planned).
+
 ## Tests
 `pytest -q` — covers ordering, server-side prices, roles, availability and tenant checks.
 

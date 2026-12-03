@@ -1,0 +1,9 @@
+<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#170f2b"><title>Crear mi restaurante</title><link rel="stylesheet" href="/static/style.css"></head><body>
+<div class="top"><div class="brand">Star<b>Ops</b><small>Carta digital y pedidos</small></div></div>
+<main style="padding-bottom:40px"><div class="card" style="margin-top:8px"><h2>Crea tu restaurante</h2><p class="mut" style="margin:6px 0 16px">En 2 minutos tendrás tu carta, tus mesas y tus códigos QR.</p>
+<form id="f" style="display:grid;gap:12px"><div><label>Nombre del restaurante</label><input name="n" maxlength="60" required></div><div><label>Email</label><input name="e" type="email" autocomplete="username" required></div><div><label>Contraseña (mín. 8)</label><input name="p" type="password" minlength="8" autocomplete="new-password" required></div><div><label>¿Cuántas mesas tienes?</label><input name="t" type="number" min="0" max="50" value="10" required></div><p class="err" id="er"></p><button class="btn">Crear restaurante</button></form></div></main>
+<script>
+document.getElementById("f").onsubmit=async e=>{e.preventDefault();const f=e.target,er=document.getElementById("er");er.textContent="";
+ const r=await fetch("/api/signup",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({restaurant_name:f.n.value,email:f.e.value,password:f.p.value,tables:+f.t.value})});
+ if(r.ok){const d=await r.json();localStorage.setItem("tok-"+d.slug,d.token);location.href=`/r/${d.slug}/admin`}else er.textContent=r.status==409?"Este email ya tiene una cuenta.":r.status==429?"Demasiados intentos. Prueba más tarde.":"Revisa los datos (contraseña de 8+ caracteres)."};
+</script></body></html>

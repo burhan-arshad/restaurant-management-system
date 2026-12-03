@@ -1,17 +1,17 @@
-import os, json, hmac, hashlib, secrets, time, collections
+import io, os, re, json, unicodedata, hmac, hashlib, secrets, time, collections
 from datetime import datetime, timedelta
 from pathlib import Path
-import jwt
+import jwt, segno
 from alembic import command
 from alembic.config import Config
 from fastapi import FastAPI, Depends, HTTPException, Request, BackgroundTasks, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select, func
 from .db import engine
-from .models import Restaurant, User, Category, Item, Order, OrderLine, OptionGroup, Option, now
+from .models import Restaurant, User, Category, Item, Order, OrderLine, OptionGroup, Option, DiningTable, now
 
 SECRET = os.getenv("SECRET_KEY", "dev-only-change-me")
 if os.getenv("ENV") == "production" and SECRET == "dev-only-change-me": raise RuntimeError("Define SECRET_KEY en produccion")
@@ -35,6 +35,7 @@ def rest(slug: str, db=Depends(get_db)):
     r = db.exec(select(Restaurant).where(Restaurant.slug == slug)).first()
     if not r: raise HTTPException(404, "Restaurante no encontrado")
     return r
+def make_token(r, role): return jwt.encode({"rid": r.id, "role": role, "exp": datetime.utcnow() + timedelta(hours=12)}, SECRET, algorithm="HS256")
 def verify(token, r):
     try: p = jwt.decode(token, SECRET, algorithms=["HS256"])
     except Exception: return None
@@ -73,6 +74,13 @@ class ItemPatch(BaseModel):
 class CatIn(BaseModel): name: str = Field(min_length=1, max_length=60); sort: int = 0
 class OptIn(BaseModel): name: str = Field(min_length=1, max_length=40); price_cents: int = Field(0, ge=0, le=10000)
 class GroupIn(BaseModel): name: str = Field(min_length=1, max_length=40); required: bool = False; multi: bool = False; options: list[OptIn] = Field(min_length=1, max_length=20)
+class SignupIn(BaseModel):
+    restaurant_name: str = Field(min_length=2, max_length=60); email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=120)
+    password: str = Field(min_length=8, max_length=100); tables: int = Field(10, ge=0, le=50)
+class StaffIn(BaseModel):
+    username: str = Field(min_length=3, max_length=60, pattern=r"^[A-Za-z0-9_.@-]+$"); password: str = Field(min_length=6, max_length=100); role: str = Field(pattern="^(owner|kitchen)$")
+class PwIn(BaseModel): password: str = Field(min_length=6, max_length=100)
+class TablesIn(BaseModel): count: int = Field(ge=0, le=200)
 class StatusIn(BaseModel):
     status: str | None = Field(None, pattern="^(new|preparing|ready|done|cancelled)$"); paid: bool | None = None
 
@@ -87,6 +95,7 @@ def seed(db):
     r = Restaurant(slug="star-kebab", name="Star Kebab"); db.add(r); db.commit(); db.refresh(r)
     db.add(User(restaurant_id=r.id, username="owner", password_hash=hp(os.getenv("OWNER_PASSWORD", "admin123")), role="owner"))
     db.add(User(restaurant_id=r.id, username="cocina", password_hash=hp(os.getenv("KITCHEN_PASSWORD", "cocina123")), role="kitchen"))
+    for n in range(1, 11): db.add(DiningTable(restaurant_id=r.id, number=n))
     def cat(n, s): c = Category(restaurant_id=r.id, name=n, sort=s); db.add(c); db.commit(); db.refresh(c); return c
     def item(c, **k): i = Item(restaurant_id=r.id, category_id=c.id, **k); db.add(i); db.commit(); db.refresh(i); return i
     salsa = [("Yogur", 0), ("Picante", 0), ("Mixta", 0)]; extras = [("Queso extra", .8), ("Patatas dentro", 1)]
@@ -131,6 +140,8 @@ def create_order(body: OrderIn, request: Request, bg: BackgroundTasks, r=Depends
     ids = {l.item_id for l in body.lines}
     items = {i.id: i for i in db.exec(select(Item).where(Item.restaurant_id == r.id, Item.id.in_(ids)))}
     if len(items) != len(ids) or any(not i.available for i in items.values()): raise HTTPException(422, "Algun producto no esta disponible")
+    nums = {t.number for t in db.exec(select(DiningTable).where(DiningTable.restaurant_id == r.id))}
+    if body.channel == "table" and (not body.table_no.strip().isdigit() or int(body.table_no) not in nums): raise HTTPException(422, "Mesa no valida")
     gs = db.exec(select(OptionGroup).where(OptionGroup.item_id.in_(ids))).all()
     ob = {o.id: o for o in db.exec(select(Option).where(Option.group_id.in_([g.id for g in gs]))).all()} if gs else {}
     gb = {g.id: g for g in gs}; lines = []
@@ -166,7 +177,26 @@ def login(body: LoginIn, request: Request, r=Depends(rest), db=Depends(get_db)):
     limit(request, "login", 10)
     u = db.exec(select(User).where(User.restaurant_id == r.id, User.username == body.username)).first()
     if not u or not vp(body.password, u.password_hash): raise HTTPException(401, "Usuario o contrasena incorrectos")
-    return {"token": jwt.encode({"rid": r.id, "role": u.role, "exp": datetime.utcnow() + timedelta(hours=12)}, SECRET, algorithm="HS256"), "role": u.role}
+    return {"token": make_token(r, u.role), "role": u.role}
+
+@app.post("/api/signup", status_code=201)
+def signup(b: SignupIn, request: Request, db=Depends(get_db)):
+    limit(request, "signup", 5, 3600); email = b.email.lower()
+    if db.exec(select(User).where(User.username == email)).first(): raise HTTPException(409, "Este email ya tiene una cuenta")
+    base_ = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", b.restaurant_name.lower()).encode("ascii", "ignore").decode()).strip("-")[:30] or "restaurante"
+    slug, n = base_, 1
+    while db.exec(select(Restaurant).where(Restaurant.slug == slug)).first(): n += 1; slug = f"{base_}-{n}"
+    r = Restaurant(slug=slug, name=b.restaurant_name.strip()); db.add(r); db.commit(); db.refresh(r)
+    db.add(User(restaurant_id=r.id, username=email, password_hash=hp(b.password), role="owner"))
+    for t in range(1, b.tables + 1): db.add(DiningTable(restaurant_id=r.id, number=t))
+    db.commit(); return {"slug": slug, "token": make_token(r, "owner")}
+
+@app.post("/api/r/{slug}/track/{code}/cancel")
+def cancel_order(code: str, bg: BackgroundTasks, r=Depends(rest), db=Depends(get_db)):
+    o = db.exec(select(Order).where(Order.restaurant_id == r.id, Order.track_code == code)).first()
+    if not o: raise HTTPException(404)
+    if o.status != "new": raise HTTPException(409, "El pedido ya esta en preparacion")
+    o.status = "cancelled"; db.add(o); db.commit(); bg.add_task(hub.pub, f"k:{r.id}"); bg.add_task(hub.pub, f"t:{o.track_code}"); return {"ok": True}
 
 @app.get("/api/r/{slug}/staff/orders")
 def staff_orders(r=Depends(anyStaff), db=Depends(get_db)):
@@ -185,6 +215,41 @@ def staff_update(oid: int, body: StatusIn, bg: BackgroundTasks, r=Depends(anySta
     if body.status: o.status = body.status
     if body.paid is not None: o.paid = body.paid
     db.add(o); db.commit(); bg.add_task(hub.pub, f"k:{r.id}"); bg.add_task(hub.pub, f"t:{o.track_code}"); return {"ok": True}
+
+@app.get("/api/r/{slug}/tables")
+def tables(r=Depends(rest), db=Depends(get_db)):
+    return {"tables": sorted(t.number for t in db.exec(select(DiningTable).where(DiningTable.restaurant_id == r.id)))}
+@app.get("/api/r/{slug}/owner/tables")
+def owner_tables(r=Depends(owner), db=Depends(get_db)): return {**tables(r, db), "max": r.max_tables}
+@app.put("/api/r/{slug}/owner/tables")
+def set_tables(b: TablesIn, r=Depends(owner), db=Depends(get_db)):
+    if b.count > r.max_tables: raise HTTPException(422, f"Tu plan permite hasta {r.max_tables} mesas")
+    cur = {t.number: t for t in db.exec(select(DiningTable).where(DiningTable.restaurant_id == r.id))}
+    for n in range(1, b.count + 1):
+        if n not in cur: db.add(DiningTable(restaurant_id=r.id, number=n))
+    for n, t in cur.items():
+        if n > b.count: db.delete(t)
+    db.commit(); return {"tables": list(range(1, b.count + 1)), "max": r.max_tables}
+
+@app.get("/api/r/{slug}/owner/staff")
+def staff_list(r=Depends(owner), db=Depends(get_db)):
+    return [{"id": u.id, "username": u.username, "role": u.role} for u in db.exec(select(User).where(User.restaurant_id == r.id).order_by(User.id))]
+@app.post("/api/r/{slug}/owner/staff", status_code=201)
+def staff_add(b: StaffIn, r=Depends(owner), db=Depends(get_db)):
+    if db.exec(select(User).where(User.restaurant_id == r.id, User.username == b.username)).first(): raise HTTPException(409, "Ese usuario ya existe")
+    db.add(User(restaurant_id=r.id, username=b.username, password_hash=hp(b.password), role=b.role)); db.commit(); return {"ok": True}
+def own_user(db, r, uid):
+    u = db.get(User, uid)
+    if not u or u.restaurant_id != r.id: raise HTTPException(404)
+    return u
+@app.delete("/api/r/{slug}/owner/staff/{uid}")
+def staff_del(uid: int, r=Depends(owner), db=Depends(get_db)):
+    u = own_user(db, r, uid)
+    if u.role == "owner" and len(db.exec(select(User).where(User.restaurant_id == r.id, User.role == "owner")).all()) < 2: raise HTTPException(400, "Debe quedar un propietario")
+    db.delete(u); db.commit(); return {"ok": True}
+@app.post("/api/r/{slug}/owner/staff/{uid}/password")
+def staff_pw(uid: int, b: PwIn, r=Depends(owner), db=Depends(get_db)):
+    u = own_user(db, r, uid); u.password_hash = hp(b.password); db.add(u); db.commit(); return {"ok": True}
 
 @app.get("/api/r/{slug}/owner/report")
 def report(r=Depends(owner), db=Depends(get_db)):
@@ -242,6 +307,22 @@ async def ws_kitchen(ws: WebSocket, slug: str, token: str = ""):
 @app.websocket("/ws/r/{slug}/track/{code}")
 async def ws_track(ws: WebSocket, slug: str, code: str): await ws_loop(ws, f"t:{code}")
 
+def base(req: Request):
+    if os.getenv("PUBLIC_URL"): return os.getenv("PUBLIC_URL").rstrip("/")
+    if os.getenv("TRUST_PROXY"): return f'{req.headers.get("x-forwarded-proto", req.url.scheme)}://{req.headers.get("x-forwarded-host", req.headers.get("host"))}'
+    return str(req.base_url).rstrip("/")
+def qr_svg(url):
+    b = io.BytesIO(); segno.make(url, error="q").save(b, kind="svg", scale=10, border=2, dark="#170f2b", xmldecl=False)
+    return Response(b.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=300"})
+@app.get("/r/{slug}/qr/menu.svg")
+def qr_menu(slug: str, request: Request, r=Depends(rest)): return qr_svg(f"{base(request)}/r/{r.slug}")
+@app.get("/r/{slug}/qr/table/{n:int}.svg")
+def qr_table(n: int, request: Request, r=Depends(rest), db=Depends(get_db)):
+    if not db.exec(select(DiningTable).where(DiningTable.restaurant_id == r.id, DiningTable.number == n)).first(): raise HTTPException(404)
+    return qr_svg(f"{base(request)}/r/{r.slug}/t/{n}")
+@app.get("/r/{slug}/t/{n:int}")
+def page_table(slug: str, n: int): return FileResponse(ROOT / "static/index.html")
+
 @app.get("/")
 def home(): return RedirectResponse("/r/star-kebab")
 @app.get("/r/{slug}")
@@ -250,6 +331,8 @@ def page_menu(slug: str): return FileResponse(ROOT / "static/index.html")
 def page_kitchen(slug: str): return FileResponse(ROOT / "static/kitchen.html")
 @app.get("/r/{slug}/admin")
 def page_admin(slug: str): return FileResponse(ROOT / "static/admin.html")
+@app.get("/signup")
+def page_signup(): return FileResponse(ROOT / "static/signup.html")
 @app.get("/r/{slug}/ticket")
 def page_ticket(slug: str): return FileResponse(ROOT / "static/ticket.html")
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
