@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 from pydantic import NaiveDatetime
+from sqlalchemy import UniqueConstraint
 from sqlmodel import SQLModel, Field
 def now(): return datetime.now(timezone.utc).replace(tzinfo=None)
 class Restaurant(SQLModel, table=True):
@@ -21,13 +22,23 @@ class Item(SQLModel, table=True):
     name: str; description: str = ""; price_cents: int; available: bool = True
     model: Optional[str] = None; size_cm: Optional[int] = None; allergens: str = ""
 class Order(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("restaurant_id", "day", "number"),)
     id: Optional[int] = Field(default=None, primary_key=True)
     restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
-    number: int; track_code: str = Field(index=True, unique=True)
+    day: str = ""; number: int; track_code: str = Field(index=True, unique=True)
     channel: str; table_no: str = ""; customer_name: str = ""; note: str = ""
     status: str = "new"; payment_method: str = "cash"; paid: bool = False
     total_cents: int = 0; created_at: NaiveDatetime = Field(default_factory=now)
 class OrderLine(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     order_id: int = Field(foreign_key="order.id", index=True)
-    item_id: int; name: str; qty: int; price_cents: int
+    item_id: int; name: str; qty: int; price_cents: int; options: str = "[]"  # JSON: [{name, price_cents}]
+class OptionGroup(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
+    item_id: int = Field(foreign_key="item.id", index=True)
+    name: str; required: bool = False; multi: bool = False; sort: int = 0
+class Option(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    group_id: int = Field(foreign_key="optiongroup.id", index=True)
+    name: str; price_cents: int = 0

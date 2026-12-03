@@ -21,16 +21,24 @@ uvicorn app.main:app --reload
 Open http://127.0.0.1:8000. A SQLite file `data.db` and the Star Kebab demo data are created automatically (delete `data.db` to reset).
 Copy your `.glb` models from the AR demo into `static/models/` (same names, e.g. `kebap-ternera.glb`).
 
+## What's new (v0.2)
+- **Options / combos:** option groups per dish (required or optional, single or multiple choice, extra price). `Menú Kebap` is a combo built from required groups (kebap + side + drink). Owner can add groups in the admin panel.
+- **Realtime:** WebSockets for the kitchen board and customer tracking (30 s polling stays as a fallback). Single instance; use Redis pub/sub when you scale to several instances.
+- **Kitchen tickets:** `Imprimir` button and an `Auto-imprimir` switch (80 mm layout at `/r/<slug>/ticket?id=`). For silent printing run Chrome with `--kiosk-printing` and set the thermal printer as default.
+- **Alembic migrations** run automatically on startup (`migrations/`). After changing models: `alembic revision --autogenerate -m "msg"`.
+- **Fixes:** order numbers are unique per restaurant/day with retry; `TRUST_PROXY=1` makes the rate limit use `X-Forwarded-For` (set it on Render).
+- If you used v0.1, **delete `data.db`** once (schema changed).
+
 ## Tests
 `pytest -q` — covers ordering, server-side prices, roles, availability and tenant checks.
 
 ## Deploy (free first, paid later — same code)
 1. Push to GitHub. 2. Create a free Postgres (Neon or Supabase) and copy its connection string.
-3. Create a Render *Web Service* from the repo (Docker). Environment variables: `ENV=production`, `SECRET_KEY` (long random), `DATABASE_URL` (Postgres string), `OWNER_PASSWORD`, `KITCHEN_PASSWORD`. Free tiers sleep when idle: fine for demos, not for real restaurants.
+3. Create a Render *Web Service* (set `TRUST_PROXY=1`) from the repo (Docker). Environment variables: `ENV=production`, `SECRET_KEY` (long random), `DATABASE_URL` (Postgres string), `OWNER_PASSWORD`, `KITCHEN_PASSWORD`. Free tiers sleep when idle: fine for demos, not for real restaurants.
 4. **Going to production:** same Docker image on a paid plan or VPS, `pg_dump` / restore the DB, change env vars only. Use a real domain + HTTPS.
 
 ## Security notes
 Prices are always taken from the database; staff endpoints need a JWT and a matching restaurant; passwords use scrypt; inputs are length/pattern validated; basic rate limit on orders and login (in memory; behind a proxy read `X-Forwarded-For`).
 
 ## Before real production
-Alembic migrations (now `create_all`), WebSocket instead of polling, Redis-backed rate limit, backups, modifiers/combos, receipts/printing, online payments (Stripe/Redsys), Verifactu review for fiscal tickets, GDPR privacy page.
+Redis-backed rate limit and websockets for several instances, backups, direct ESC/POS printing (print agent), inventory, online payments (Stripe/Redsys), Verifactu review for fiscal tickets, GDPR privacy page.
