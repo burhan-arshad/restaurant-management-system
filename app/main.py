@@ -8,6 +8,8 @@ from fastapi import FastAPI, Depends, HTTPException, Request, BackgroundTasks, W
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from fpdf import FPDF
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select, func
 from .db import engine
@@ -60,20 +62,23 @@ hub = Hub()
 class LineIn(BaseModel): item_id: int; qty: int = Field(ge=1, le=20); options: list[int] = Field(default_factory=list, max_length=20)
 class OrderIn(BaseModel):
     channel: str = Field(pattern="^(table|takeaway)$"); table_no: str = Field("", max_length=10)
-    customer_name: str = Field("", max_length=40); note: str = Field("", max_length=200)
+    customer_name: str = Field(min_length=1, max_length=40); note: str = Field("", max_length=200); tip_cents: int = Field(0, ge=0, le=20000)
     payment_method: str = Field("cash", pattern="^(cash|card_counter)$")
     lines: list[LineIn] = Field(min_length=1, max_length=30)
 class LoginIn(BaseModel): username: str = Field(max_length=40); password: str = Field(max_length=100)
 class ItemIn(BaseModel):
     category_id: int; name: str = Field(min_length=1, max_length=80); description: str = Field("", max_length=300)
     price_cents: int = Field(ge=0, le=100000); available: bool = True
+    name_en: str | None = Field(None, max_length=80); description_en: str | None = Field(None, max_length=300)
     model: str | None = Field(None, pattern="^[a-z0-9_-]{1,80}$"); size_cm: int | None = Field(None, ge=1, le=100); allergens: str = Field("", max_length=80)
 class ItemPatch(BaseModel):
+    name_en: str | None = Field(None, max_length=80); description_en: str | None = Field(None, max_length=300)
     name: str | None = Field(None, min_length=1, max_length=80); description: str | None = Field(None, max_length=300)
     price_cents: int | None = Field(None, ge=0, le=100000); available: bool | None = None
-class CatIn(BaseModel): name: str = Field(min_length=1, max_length=60); sort: int = 0
-class OptIn(BaseModel): name: str = Field(min_length=1, max_length=40); price_cents: int = Field(0, ge=0, le=10000)
-class GroupIn(BaseModel): name: str = Field(min_length=1, max_length=40); required: bool = False; multi: bool = False; options: list[OptIn] = Field(min_length=1, max_length=20)
+class CatIn(BaseModel): name: str = Field(min_length=1, max_length=60); name_en: str | None = Field(None, max_length=60); sort: int = 0
+class CatPatch(BaseModel): name: str | None = Field(None, min_length=1, max_length=60); name_en: str | None = Field(None, max_length=60)
+class OptIn(BaseModel): name: str = Field(min_length=1, max_length=40); name_en: str | None = Field(None, max_length=40); price_cents: int = Field(0, ge=0, le=10000)
+class GroupIn(BaseModel): name: str = Field(min_length=1, max_length=40); name_en: str | None = Field(None, max_length=40); required: bool = False; multi: bool = False; options: list[OptIn] = Field(min_length=1, max_length=20)
 class SignupIn(BaseModel):
     restaurant_name: str = Field(min_length=2, max_length=60); email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=120)
     password: str = Field(min_length=8, max_length=100); tables: int = Field(10, ge=0, le=50)
@@ -81,14 +86,16 @@ class StaffIn(BaseModel):
     username: str = Field(min_length=3, max_length=60, pattern=r"^[A-Za-z0-9_.@-]+$"); password: str = Field(min_length=6, max_length=100); role: str = Field(pattern="^(owner|kitchen)$")
 class PwIn(BaseModel): password: str = Field(min_length=6, max_length=100)
 class TablesIn(BaseModel): count: int = Field(ge=0, le=200)
-class StatusIn(BaseModel):
+class StatusIn(BaseModel): status: str = Field(pattern="^(new|preparing|ready|done|cancelled)$")
+class OwnerOrderIn(BaseModel):
     status: str | None = Field(None, pattern="^(new|preparing|ready|done|cancelled)$"); paid: bool | None = None
+    tip_cents: int | None = Field(None, ge=0, le=20000); payment_method: str | None = Field(None, pattern="^(cash|card_counter)$")
 
 app = FastAPI(title="StarOps")
 
-def add_group(db, r, item, name, opts, required=False, multi=False):
-    g = OptionGroup(restaurant_id=r.id, item_id=item.id, name=name, required=required, multi=multi); db.add(g); db.commit(); db.refresh(g)
-    for n, p in opts: db.add(Option(group_id=g.id, name=n, price_cents=round(p * 100)))
+def add_group(db, r, item, name, opts, required=False, multi=False, name_en=None):
+    g = OptionGroup(restaurant_id=r.id, item_id=item.id, name=name, name_en=name_en, required=required, multi=multi); db.add(g); db.commit(); db.refresh(g)
+    for o in opts: db.add(Option(group_id=g.id, name=o[0], price_cents=round(o[1] * 100), name_en=o[2] if len(o) > 2 else None))
     db.commit()
 
 def seed(db):
@@ -96,25 +103,28 @@ def seed(db):
     db.add(User(restaurant_id=r.id, username="owner", password_hash=hp(os.getenv("OWNER_PASSWORD", "admin123")), role="owner"))
     db.add(User(restaurant_id=r.id, username="cocina", password_hash=hp(os.getenv("KITCHEN_PASSWORD", "cocina123")), role="kitchen"))
     for n in range(1, 11): db.add(DiningTable(restaurant_id=r.id, number=n))
-    def cat(n, s): c = Category(restaurant_id=r.id, name=n, sort=s); db.add(c); db.commit(); db.refresh(c); return c
+    def cat(n, en, s): c = Category(restaurant_id=r.id, name=n, name_en=en, sort=s); db.add(c); db.commit(); db.refresh(c); return c
     def item(c, **k): i = Item(restaurant_id=r.id, category_id=c.id, **k); db.add(i); db.commit(); db.refresh(i); return i
-    salsa = [("Yogur", 0), ("Picante", 0), ("Mixta", 0)]; extras = [("Queso extra", .8), ("Patatas dentro", 1)]
-    c = cat("Menús", -1)
-    m = item(c, name="Menú Kebap", description="Kebap + acompañamiento + bebida.", price_cents=950, allergens="gluten,lacteos")
-    add_group(db, r, m, "Kebap", [("Kebap de ternera", 0), ("Kebap de pollo", 0), ("Kebap mixto", 0)], required=True)
-    add_group(db, r, m, "Acompañamiento", [("Patatas", 0), ("Ensalada", 0)], required=True)
-    add_group(db, r, m, "Bebida", [("Cola", 0), ("Naranja", 0), ("Agua", 0), ("Ayran", .3)], required=True)
-    for n, (cn, mod, pre, cm, prices, desc) in enumerate([("Döner Kebaps", "kebap", "Kebap de", 22, (6.5, 6, 6.5), "Pan de pita, ensalada y salsa."),
-            ("Rollos", "rollo", "Rollo de", 23, (6, 5.5, 6), "Pan fino, ensalada y salsa."), ("Rollos XXL", "rollo-xxl", "Rollo XXL de", 33, (8.5, 8, 8.5), "Ración doble.")]):
-        c = cat(cn, n)
-        for k, p in zip(("ternera", "pollo", "mixto"), prices):
-            i = item(c, name=f"{pre} {k}", description=desc, price_cents=round(p * 100), model=f"{mod}-{k}", size_cm=cm, allergens="gluten,lacteos")
-            add_group(db, r, i, "Salsa", salsa, required=True); add_group(db, r, i, "Extras", extras, multi=True)
-    c = cat("Lahmacun", 3)
-    for nm, p in (("Lahmacun", 5.5), ("Lahmacun con kebap", 7.5)): item(c, name=nm, price_cents=round(p * 100), model="lahmacun", size_cm=30, allergens="gluten")
-    c = cat("Hamburguesas", 4)
-    for nm, p, mod in (("Hamburguesa de ternera", 6.5, "hamburguesa-ternera"), ("Hamburguesa de pollo", 6, "hamburguesa-pollo")):
-        i = item(c, name=nm, price_cents=round(p * 100), model=mod, size_cm=11, allergens="gluten"); add_group(db, r, i, "Extras", [("Queso extra", .8), ("Doble carne", 2.5)], multi=True)
+    salsa = [("Yogur", 0, "Yogurt"), ("Picante", 0, "Spicy"), ("Mixta", 0, "Mixed")]; extras = [("Queso extra", .8, "Extra cheese"), ("Patatas dentro", 1, "Fries inside")]
+    c = cat("Menús", "Combos", -1)
+    m = item(c, name="Menú Kebap", name_en="Kebab combo", description="Kebap + acompañamiento + bebida.", description_en="Kebab + side + drink.", price_cents=950, allergens="gluten,lacteos")
+    add_group(db, r, m, "Kebap", [("Kebap de ternera", 0, "Beef kebab"), ("Kebap de pollo", 0, "Chicken kebab"), ("Kebap mixto", 0, "Mixed kebab")], required=True, name_en="Kebab")
+    add_group(db, r, m, "Acompañamiento", [("Patatas", 0, "Fries"), ("Ensalada", 0, "Salad")], required=True, name_en="Side")
+    add_group(db, r, m, "Bebida", [("Cola", 0, "Cola"), ("Naranja", 0, "Orange"), ("Agua", 0, "Water"), ("Ayran", .3, "Ayran")], required=True, name_en="Drink")
+    ME = {"ternera": "Beef", "pollo": "Chicken", "mixto": "Mixed"}
+    for n, (cn, cen, mod, pre, pre_en, cm, prices, desc, desc_en) in enumerate([
+            ("Döner Kebaps", "Doner Kebabs", "kebap", "Kebap de", "{} kebab", 22, (6.5, 6, 6.5), "Pan de pita, ensalada y salsa.", "Pita bread, salad and sauce."),
+            ("Rollos", "Wraps", "rollo", "Rollo de", "{} wrap", 23, (6, 5.5, 6), "Pan fino, ensalada y salsa.", "Thin flatbread, salad and sauce."),
+            ("Rollos XXL", "XXL Wraps", "rollo-xxl", "Rollo XXL de", "XXL {} wrap", 33, (8.5, 8, 8.5), "Ración doble.", "Double portion.")]):
+        c = cat(cn, cen, n)
+        for k, p in zip(ME, prices):
+            i = item(c, name=f"{pre} {k}", name_en=pre_en.format(ME[k]), description=desc, description_en=desc_en, price_cents=round(p * 100), model=f"{mod}-{k}", size_cm=cm, allergens="gluten,lacteos")
+            add_group(db, r, i, "Salsa", salsa, required=True, name_en="Sauce"); add_group(db, r, i, "Extras", extras, multi=True, name_en="Extras")
+    c = cat("Lahmacun", "Lahmacun", 3)
+    for nm, en, p in (("Lahmacun", "Lahmacun", 5.5), ("Lahmacun con kebap", "Lahmacun with kebab", 7.5)): item(c, name=nm, name_en=en, price_cents=round(p * 100), model="lahmacun", size_cm=30, allergens="gluten")
+    c = cat("Hamburguesas", "Burgers", 4)
+    for nm, en, p, mod in (("Hamburguesa de ternera", "Beef burger", 6.5, "hamburguesa-ternera"), ("Hamburguesa de pollo", "Chicken burger", 6, "hamburguesa-pollo")):
+        i = item(c, name=nm, name_en=en, price_cents=round(p * 100), model=mod, size_cm=11, allergens="gluten"); add_group(db, r, i, "Extras", [("Queso extra", .8, "Extra cheese"), ("Doble carne", 2.5, "Double meat")], multi=True, name_en="Extras")
 
 @app.on_event("startup")
 def startup():
@@ -131,14 +141,15 @@ def menu(r=Depends(rest), db=Depends(get_db)):
     items = db.exec(select(Item).where(Item.restaurant_id == r.id).order_by(Item.id)).all()
     gs = db.exec(select(OptionGroup).where(OptionGroup.restaurant_id == r.id).order_by(OptionGroup.sort, OptionGroup.id)).all()
     os_ = db.exec(select(Option).where(Option.group_id.in_([g.id for g in gs]))).all() if gs else []
-    grp = lambda i: [{"id": g.id, "name": g.name, "required": g.required, "multi": g.multi, "options": [o.model_dump(exclude={"group_id"}) for o in os_ if o.group_id == g.id]} for g in gs if g.item_id == i.id]
-    return {"restaurant": {"name": r.name, "slug": r.slug}, "categories": [{"id": c.id, "name": c.name, "items": [{**i.model_dump(), "groups": grp(i)} for i in items if i.category_id == c.id]} for c in cats]}
+    grp = lambda i: [{"id": g.id, "name": g.name, "name_en": g.name_en, "required": g.required, "multi": g.multi, "options": [o.model_dump(exclude={"group_id"}) for o in os_ if o.group_id == g.id]} for g in gs if g.item_id == i.id]
+    return {"restaurant": {"name": r.name, "slug": r.slug}, "categories": [{"id": c.id, "name": c.name, "name_en": c.name_en, "items": [{**i.model_dump(), "groups": grp(i)} for i in items if i.category_id == c.id]} for c in cats]}
 
 @app.post("/api/r/{slug}/orders", status_code=201)
 def create_order(body: OrderIn, request: Request, bg: BackgroundTasks, r=Depends(rest), db=Depends(get_db)):
     limit(request, "order", 8)
     ids = {l.item_id for l in body.lines}
     items = {i.id: i for i in db.exec(select(Item).where(Item.restaurant_id == r.id, Item.id.in_(ids)))}
+    if not body.customer_name.strip(): raise HTTPException(422, "Nombre obligatorio")
     if len(items) != len(ids) or any(not i.available for i in items.values()): raise HTTPException(422, "Algun producto no esta disponible")
     nums = {t.number for t in db.exec(select(DiningTable).where(DiningTable.restaurant_id == r.id))}
     if body.channel == "table" and (not body.table_no.strip().isdigit() or int(body.table_no) not in nums): raise HTTPException(422, "Mesa no valida")
@@ -151,21 +162,23 @@ def create_order(body: OrderIn, request: Request, bg: BackgroundTasks, r=Depends
         for o in chosen: per[o.group_id] += 1
         for g in gs:
             if g.item_id == it.id and ((g.required and not per[g.id]) or (not g.multi and per[g.id] > 1)): raise HTTPException(422, f"Elige una opcion en: {g.name}")
-        lines.append((it, l.qty, it.price_cents + sum(o.price_cents for o in chosen), [{"name": o.name, "price_cents": o.price_cents} for o in chosen]))  # precios SIEMPRE desde la base de datos
+        lines.append((it, l.qty, it.price_cents + sum(o.price_cents for o in chosen), [{"name": o.name, "name_en": o.name_en, "price_cents": o.price_cents} for o in chosen]))  # precios SIEMPRE desde la base de datos
+    subtotal = sum(u * q_ for _, q_, u, _ in lines)
+    if body.tip_cents > subtotal: raise HTTPException(422, "Propina no valida")
     day = now().strftime("%Y-%m-%d")
     for _ in range(5):  # numero de pedido: unico por restaurante y dia, reintento si hay colision
         n = (db.exec(select(func.max(Order.number)).where(Order.restaurant_id == r.id, Order.day == day)).one() or 0) + 1
         o = Order(restaurant_id=r.id, day=day, number=n, track_code=secrets.token_urlsafe(6), channel=body.channel, table_no=body.table_no.strip(), customer_name=body.customer_name.strip(),
-                  note=body.note.strip(), payment_method=body.payment_method, total_cents=sum(u * q for _, q, u, _ in lines))
+                  note=body.note.strip(), payment_method=body.payment_method, tip_cents=body.tip_cents, total_cents=subtotal)
         try: db.add(o); db.commit(); break
         except IntegrityError: db.rollback()
     else: raise HTTPException(503, "Intentalo de nuevo")
     db.refresh(o)
-    for it, q, u, op in lines: db.add(OrderLine(order_id=o.id, item_id=it.id, name=it.name, qty=q, price_cents=u, options=json.dumps(op)))
+    for it, q, u, op in lines: db.add(OrderLine(order_id=o.id, item_id=it.id, name=it.name, name_en=it.name_en, qty=q, price_cents=u, options=json.dumps(op)))
     db.commit(); bg.add_task(hub.pub, f"k:{r.id}")
     return {"number": o.number, "track_code": o.track_code, "total_cents": o.total_cents}
 
-def pack(o, lines): return {**o.model_dump(exclude={"restaurant_id"}), "lines": [{"name": l.name, "qty": l.qty, "options": [x["name"] for x in json.loads(l.options or "[]")]} for l in lines if l.order_id == o.id]}
+def pack(o, lines): return {**o.model_dump(exclude={"restaurant_id"}), "lines": [{"name": l.name, "name_en": l.name_en, "qty": l.qty, "price_cents": l.price_cents, "options": [x["name"] for x in json.loads(l.options or "[]")], "options_en": [x.get("name_en") for x in json.loads(l.options or "[]")]} for l in lines if l.order_id == o.id]}
 @app.get("/api/r/{slug}/track/{code}")
 def track(code: str, r=Depends(rest), db=Depends(get_db)):
     o = db.exec(select(Order).where(Order.restaurant_id == r.id, Order.track_code == code)).first()
@@ -212,8 +225,7 @@ def staff_order(oid: int, r=Depends(anyStaff), db=Depends(get_db)):
 def staff_update(oid: int, body: StatusIn, bg: BackgroundTasks, r=Depends(anyStaff), db=Depends(get_db)):
     o = db.get(Order, oid)
     if not o or o.restaurant_id != r.id: raise HTTPException(404)
-    if body.status: o.status = body.status
-    if body.paid is not None: o.paid = body.paid
+    o.status = body.status
     db.add(o); db.commit(); bg.add_task(hub.pub, f"k:{r.id}"); bg.add_task(hub.pub, f"t:{o.track_code}"); return {"ok": True}
 
 @app.get("/api/r/{slug}/tables")
@@ -258,10 +270,64 @@ def report(r=Depends(owner), db=Depends(get_db)):
     ls = db.exec(select(OrderLine).where(OrderLine.order_id.in_([o.id for o in os_]))).all() if os_ else []
     top = collections.Counter()
     for l in ls: top[l.name] += l.qty
-    return {"orders": len(os_), "total_cents": sum(o.total_cents for o in os_), "paid_cents": sum(o.total_cents for o in os_ if o.paid), "top": top.most_common(5)}
+    return {"orders": len(os_), "total_cents": sum(o.total_cents for o in os_), "tips_cents": sum(o.tip_cents for o in os_ if o.paid),
+            "paid_cents": sum(o.total_cents + o.tip_cents for o in os_ if o.paid), "unpaid_cents": sum(o.total_cents + o.tip_cents for o in os_ if not o.paid), "top": top.most_common(5)}
+@app.get("/api/r/{slug}/owner/orders")
+def owner_orders(scope: str = "live", r=Depends(owner), db=Depends(get_db)):
+    q_ = select(Order).where(Order.restaurant_id == r.id)
+    if scope == "today": q_ = q_.where(Order.created_at >= now().replace(hour=0, minute=0, second=0, microsecond=0)).order_by(Order.id.desc())
+    else: q_ = q_.where(Order.status != "cancelled", or_(Order.status.in_(["new", "preparing", "ready"]), Order.paid == False), Order.created_at >= now() - timedelta(days=2)).order_by(Order.id)  # noqa: E712
+    os_ = db.exec(q_).all(); ls = db.exec(select(OrderLine).where(OrderLine.order_id.in_([o.id for o in os_]))).all() if os_ else []
+    return [pack(o, ls) for o in os_]
+@app.patch("/api/r/{slug}/owner/orders/{oid}")
+def owner_order_update(oid: int, b: OwnerOrderIn, bg: BackgroundTasks, r=Depends(owner), db=Depends(get_db)):
+    o = db.get(Order, oid)
+    if not o or o.restaurant_id != r.id: raise HTTPException(404)
+    for k, v in b.model_dump(exclude_unset=True).items():
+        if v is not None: setattr(o, k, v)
+    db.add(o); db.commit(); bg.add_task(hub.pub, f"k:{r.id}"); bg.add_task(hub.pub, f"t:{o.track_code}"); return {"ok": True}
+
+def receipt_data(r, code, db):
+    o = db.exec(select(Order).where(Order.restaurant_id == r.id, Order.track_code == code)).first()
+    if not o: raise HTTPException(404, "Recibo no encontrado")
+    d = pack(o, db.exec(select(OrderLine).where(OrderLine.order_id == o.id)).all()); d.pop("id"); d["restaurant"] = {"name": r.name}; return d
+@app.get("/api/r/{slug}/receipt/{code}")
+def receipt_json(code: str, r=Depends(rest), db=Depends(get_db)): return receipt_data(r, code, db)
+RC = {"es": {"t": "RECIBO", "tb": "Mesa", "tk": "Para llevar", "tot": "TOTAL", "tip": "Propina", "sub": "Subtotal", "paid": "PAGADO", "unp": "PENDIENTE DE PAGO", "cash": "Efectivo", "card": "Tarjeta", "note": "Documento informativo, no es una factura.", "thx": "Gracias por su visita"},
+      "en": {"t": "RECEIPT", "tb": "Table", "tk": "Takeaway", "tot": "TOTAL", "tip": "Tip", "sub": "Subtotal", "paid": "PAID", "unp": "PAYMENT PENDING", "cash": "Cash", "card": "Card", "note": "Informational receipt, not an invoice.", "thx": "Thank you for your visit"}}
+def receipt_pdf(d, lang):
+    L = lambda s: (s or "").encode("latin-1", "replace").decode("latin-1"); T = RC[lang]; eur_ = lambda c: f"{c / 100:.2f}".replace(".", ",") + " EUR"
+    nm = lambda l: (l["name_en"] if lang == "en" and l.get("name_en") else l["name"]); ops = lambda l: [(x or l["options"][i]) for i, x in enumerate(l["options_en"])] if lang == "en" else l["options"]
+    rows = sum(1 + (1 if l["options"] else 0) for l in d["lines"]); pdf = FPDF(format=(80, 100 + rows * 6)); pdf.set_margins(5, 5, 5); pdf.set_auto_page_break(False); pdf.add_page()
+    def line(txt, size=9, style="", align="L", h=5): pdf.set_font("Helvetica", style, size); pdf.cell(0, h, L(txt), align=align, new_x="LMARGIN", new_y="NEXT")
+    def sep(): line("-" * 44, 8, h=4)
+    line(d["restaurant"]["name"], 14, "B", "C", 7); line(T["t"] + f" #{d['number']}", 11, "B", "C", 6)
+    line(str(d["created_at"])[:16].replace("T", " ") + "  |  " + (f"{T['tb']} {d['table_no']}" if d["channel"] == "table" else T["tk"]), 8, "", "C", 4); line(d["customer_name"], 8, "", "C", 4); sep()
+    for l in d["lines"]:
+        pdf.set_font("Helvetica", "", 9); n = L(f"{l['qty']}x {nm(l)}")
+        while pdf.get_string_width(n) > 50 and len(n) > 4: n = n[:-2]
+        pdf.cell(52, 5, n); pdf.cell(0, 5, eur_(l["price_cents"] * l["qty"]), align="R", new_x="LMARGIN", new_y="NEXT")
+        if l["options"]: line("   + " + ", ".join(ops(l)), 7, "", "L", 4)
+    sep(); line(f"{T['sub']}: {eur_(d['total_cents'])}", 9, "", "R")
+    if d["tip_cents"]: line(f"{T['tip']}: {eur_(d['tip_cents'])}", 9, "", "R")
+    line(f"{T['tot']}: {eur_(d['total_cents'] + d['tip_cents'])}", 12, "B", "R", 7); line(T["cash"] if d["payment_method"] == "cash" else T["card"], 8, "", "R", 4); line(T["paid"] if d["paid"] else T["unp"], 9, "B", "C", 6); sep()
+    line(T["thx"], 8, "", "C", 4); line(T["note"], 6, "", "C", 4)
+    return bytes(pdf.output())
+@app.get("/r/{slug}/receipt/{code}.pdf")
+def receipt_pdf_route(code: str, lang: str = "es", dl: int = 0, r=Depends(rest), db=Depends(get_db)):
+    d = receipt_data(r, code, db); h = {"Content-Disposition": f'{"attachment" if dl else "inline"}; filename="recibo-{d["number"]}.pdf"'}
+    return Response(receipt_pdf(d, "en" if lang == "en" else "es"), media_type="application/pdf", headers=h)
+@app.get("/r/{slug}/receipt/{code}")
+def page_receipt(slug: str, code: str): return FileResponse(ROOT / "static/receipt.html")
 @app.post("/api/r/{slug}/owner/categories", status_code=201)
 def add_cat(b: CatIn, r=Depends(owner), db=Depends(get_db)):
     c = Category(restaurant_id=r.id, **b.model_dump()); db.add(c); db.commit(); return {"id": c.id}
+@app.patch("/api/r/{slug}/owner/categories/{cid}")
+def patch_cat(cid: int, b: CatPatch, r=Depends(owner), db=Depends(get_db)):
+    c = db.get(Category, cid)
+    if not c or c.restaurant_id != r.id: raise HTTPException(404)
+    for k, v in b.model_dump(exclude_unset=True).items(): setattr(c, k, v)
+    db.add(c); db.commit(); return {"ok": True}
 def own_item(db, r, iid):
     i = db.get(Item, iid)
     if not i or i.restaurant_id != r.id: raise HTTPException(404)
@@ -285,7 +351,7 @@ def del_item(iid: int, r=Depends(owner), db=Depends(get_db)):
     db.delete(i); db.commit(); return {"ok": True}
 @app.post("/api/r/{slug}/owner/items/{iid}/groups", status_code=201)
 def add_grp(iid: int, b: GroupIn, r=Depends(owner), db=Depends(get_db)):
-    i = own_item(db, r, iid); add_group(db, r, i, b.name, [(o.name, o.price_cents / 100) for o in b.options], b.required, b.multi); return {"ok": True}
+    i = own_item(db, r, iid); add_group(db, r, i, b.name, [(o.name, o.price_cents / 100, o.name_en) for o in b.options], b.required, b.multi, b.name_en); return {"ok": True}
 @app.delete("/api/r/{slug}/owner/groups/{gid}")
 def del_grp(gid: int, r=Depends(owner), db=Depends(get_db)):
     g = db.get(OptionGroup, gid)

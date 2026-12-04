@@ -40,6 +40,22 @@ QR codes contain your public address: set `PUBLIC_URL=https://your-domain` (reco
 - **First steps checklist** in the admin panel for new restaurants (tables, menu, kitchen user).
 Limits: the ready alert works while the page is open; real push when the phone is locked needs Web Push or WhatsApp (planned).
 
+## v0.5 — English / Spanish everywhere
+- Every screen (customer menu, kitchen, admin, sign-up, login, printed ticket) has an **ES | EN** switch; the choice is remembered in the browser.
+- **Menu content is bilingual:** categories, dishes, descriptions, option groups and options have an optional English name; if it is empty the Spanish text is shown. The admin panel has English fields when adding dishes/options/categories and an **EN** button on every existing dish and category.
+- Orders keep a snapshot of both names, so the kitchen and the customer's tracking page show the right language even if the menu changes later.
+- Migration `0003` adds the new columns automatically; existing menus keep working in Spanish until the owner fills in the English names.
+- Not translated: server error messages in API responses (the apps show their own translated messages).
+
+## v0.6 — payments in admin, tabs, receipts, tips, thumbnails
+- **Payments are collected only in the admin panel.** Kitchen staff no longer see or change payment (the API rejects it). Admin → *Live* → **Collect**: choose cash/card, adjust the tip, confirm.
+- **Admin tabs:** Overview (KPIs, top dishes, first steps) · Live (floor map of tables with status and amount due, orders per table) · Orders (today, filters: all/unpaid/paid/cancelled) · Menu · Tables & QR · Team. Everything updates in real time.
+- **Receipts:** each order has a receipt page (`/r/<slug>/receipt/<code>`) with **Print**, **PDF download** (`.pdf?dl=1`) and **WhatsApp share** (message + link). The PDF is 80 mm wide. The code in the link is random, so only people who get the link can open it. *It is an informational receipt, not a fiscal invoice (Verifactu not included).*
+- **Customer name is required**; **tips** (none / 5 % / 10 % / custom) are added at checkout and shown on the tracking page, receipts and reports (the kitchen does not see them).
+- **Kitchen screen** redesigned: big colored tickets, timers that turn red when late, option chips, and tabs on phones.
+- **Customer menu:** search, allergen filters ("No gluten", "No dairy"…), thumbnails and a nicer card layout. Thumbnails are generated automatically in the customer's browser from your `.glb` models and cached (first visit takes a few seconds); dishes without a model show their initial.
+- Migration `0004` adds the tip column automatically.
+
 ## Tests
 `pytest -q` — covers ordering, server-side prices, roles, availability and tenant checks.
 
