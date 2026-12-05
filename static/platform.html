@@ -1,0 +1,15 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Platform</title><link rel="stylesheet" href="/static/style.css"></head><body>
+<div class="top" style="max-width:1100px"><div class="brand">Star<b>Ops</b><small>PLATFORM CONSOLE</small></div></div>
+<main style="max-width:1100px;padding-bottom:50px"><form class="card" id="kf" style="display:flex;gap:10px;align-items:flex-end;margin-bottom:16px"><div style="flex:1"><label>Platform key</label><input id="key" type="password" autocomplete="off"></div><button class="btn">Load</button></form><p class="err" id="er"></p><div id="rs"></div></main>
+<script src="/static/common.js"></script><script>
+const H=()=>({"Content-Type":"application/json","X-Platform-Key":sessionStorage.pk||""});let LIST=[];
+async function call(p,m="GET",b){const r=await fetch("/api/platform"+p,{method:m,headers:H(),body:b?JSON.stringify(b):undefined});if(!r.ok)throw new Error(r.status);return r.json()}
+async function load(){try{LIST=await call("/restaurants");$("#er").textContent="";draw()}catch(e){$("#er").textContent=e.message==404?"Platform console is disabled (set PLATFORM_KEY).":"Wrong key."}}
+function draw(){$("#rs").innerHTML=LIST.map(r=>`<div class="card oc" data-id="${r.id}" style="margin-bottom:10px"><div class="h"><b class="n" style="font-size:1.1rem">${esc(r.name)}</b><span class="mut">/r/${esc(r.slug)} · ${esc(r.owner)} · ${r.orders} orders</span><span class="pill ${r.active?"p-paid":"p-unpaid"}">${r.active?"active":"blocked"}</span></div>
+<div class="row"><input data-f="plan" value="${esc(r.plan)}" placeholder="plan"><select data-f="status">${["trial","active","suspended","cancelled"].map(s=>`<option ${s==r.status?"selected":""}>${s}</option>`).join("")}</select><input data-f="valid_until" type="date" value="${r.valid_until}"><input data-f="max_tables" type="number" value="${r.max_tables}" title="max tables"><input data-f="max_staff" type="number" value="${r.max_staff}" title="max team accounts"></div>
+<div class="acts"><button class="btn sm" data-save="${r.id}">Save</button><button class="btn ghost sm" data-pw="${r.id}">Reset owner password</button><a class="btn ghost sm" target="_blank" href="/r/${esc(r.slug)}/admin">Open admin</a></div></div>`).join("")}
+document.addEventListener("click",async e=>{const b=e.target.closest("button");if(!b)return;const card=b.closest("[data-id]");
+ if(b.dataset.save){const v={};card.querySelectorAll("[data-f]").forEach(i=>v[i.dataset.f]=i.type=="number"?+i.value:i.value);try{await call("/restaurants/"+b.dataset.save,"PATCH",v);load()}catch(x){alert("Error "+x.message)}}
+ else if(b.dataset.pw){const p=prompt("New owner password (min 8). 2FA of the owner is reset too.");if(p){try{await call(`/restaurants/${b.dataset.pw}/reset-owner-password`,"POST",{password:p});alert("Done")}catch(x){alert("Error "+x.message)}}}});
+$("#kf").onsubmit=e=>{e.preventDefault();sessionStorage.pk=$("#key").value;load()};if(sessionStorage.pk)load();
+</script></body></html>

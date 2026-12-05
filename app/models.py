@@ -8,10 +8,16 @@ class Restaurant(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     slug: str = Field(index=True, unique=True); name: str; currency: str = "EUR"
     max_tables: int = Field(default=50, sa_column_kwargs={"server_default": "50"})  # limite del plan
+    extra_item_pct: int = Field(default=30, sa_column_kwargs={"server_default": "30"})  # pct extra por los demas platos
+    legal_name: str = Field(default="", sa_column_kwargs={"server_default": ""}); nif: str = Field(default="", sa_column_kwargs={"server_default": ""}); address: str = Field(default="", sa_column_kwargs={"server_default": ""}); backup_email: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    vat_pct: int = Field(default=10, sa_column_kwargs={"server_default": "10"})
+    plan: str = Field(default="basic", sa_column_kwargs={"server_default": "basic"}); status: str = Field(default="active", sa_column_kwargs={"server_default": "active"}); valid_until: Optional[NaiveDatetime] = None
+    max_staff: int = Field(default=10, sa_column_kwargs={"server_default": "10"})
 class User(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
-    username: str; password_hash: str; role: str  # owner | kitchen
+    username: str; password_hash: str; role: str  # owner | cashier | waiter | kitchen
+    totp_secret: str = Field(default="", sa_column_kwargs={"server_default": ""}); totp_enabled: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); totp_last_step: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); recovery_hashes: str = Field(default="", sa_column_kwargs={"server_default": ""})
 class Category(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
@@ -21,6 +27,7 @@ class Item(SQLModel, table=True):
     restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
     category_id: int = Field(foreign_key="category.id")
     name: str; name_en: Optional[str] = None; description: str = ""; description_en: Optional[str] = None; price_cents: int; available: bool = True
+    prep_minutes: int = Field(default=8, sa_column_kwargs={"server_default": "8"})
     model: Optional[str] = None; size_cm: Optional[int] = None; allergens: str = ""
 class Order(SQLModel, table=True):
     __table_args__ = (UniqueConstraint("restaurant_id", "day", "number"),)
@@ -30,6 +37,9 @@ class Order(SQLModel, table=True):
     channel: str; table_no: str = ""; customer_name: str = ""; note: str = ""
     status: str = "new"; payment_method: str = "cash"; paid: bool = False
     tip_cents: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    eta_minutes: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    started_at: Optional[NaiveDatetime] = None; paid_at: Optional[NaiveDatetime] = None
+    revision: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); modified_at: Optional[NaiveDatetime] = None
     total_cents: int = 0; created_at: NaiveDatetime = Field(default_factory=now)
 class OrderLine(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -50,3 +60,32 @@ class DiningTable(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
     number: int
+class BusinessDay(SQLModel, table=True):
+    __tablename__ = "business_day"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
+    opened_at: NaiveDatetime = Field(default_factory=now); closed_at: Optional[NaiveDatetime] = None
+    opening_cash_cents: int = 0; counted_cash_cents: Optional[int] = None; notes: str = ""
+    share_code: str = Field(default="", index=True); report_json: str = ""
+class Expense(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
+    created_at: NaiveDatetime = Field(default_factory=now); description: str; amount_cents: int; method: str = "cash"
+class TableAlert(SQLModel, table=True):
+    __tablename__ = "table_alert"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
+    table_no: str; reason: str = "help"; created_at: NaiveDatetime = Field(default_factory=now); resolved_at: Optional[NaiveDatetime] = None
+class Invoice(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("restaurant_id", "series", "number"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
+    order_id: Optional[int] = Field(default=None, index=True)
+    series: str; number: int; full_number: str
+    kind: str = "F2"  # F2 factura simplificada | R5 rectificativa de simplificada
+    issued_at: NaiveDatetime = Field(default_factory=now); fecha_exp: str = ""; gen_at: str = ""
+    total_cents: int; base_cents: int; vat_cents: int; vat_pct: int; tip_cents: int = 0
+    payment_method: str = "cash"; customer_name: str = ""
+    issuer_nif: str; issuer_name: str; issuer_address: str
+    rectifies_id: Optional[int] = None; reason: str = ""
+    lines_json: str = "[]"; prev_hash: str = ""; hash: str = Field(default="", index=True)

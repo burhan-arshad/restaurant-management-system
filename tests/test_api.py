@@ -1,4 +1,5 @@
 import os, tempfile
+os.environ["BACKUP_DIR"] = tempfile.mkdtemp(); os.environ["BACKUP_AUTO"] = "0"
 os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/t.db"
 from fastapi.testclient import TestClient
 from app.main import app
@@ -69,3 +70,115 @@ def test_new_features():
         o2 = c.post(f"{P}/orders", json={"customer_name": "Ana", "channel": "table", "table_no": "1", "lines": [{"item_id": mn[0]["id"], "qty": 1}]}).json()
         oid = c.get(f"{P}/staff/orders", headers=k).json()[0]["id"]; c.patch(f"{P}/staff/orders/{oid}", json={"status": "preparing"}, headers=k)
         assert c.post(f"{P}/track/{o2['track_code']}/cancel").status_code == 409
+
+def test_day_roles_eta_alerts(monkeypatch):
+    import app.main as mm; mm.HITS.clear()
+    with TestClient(app) as c:
+        w = tok(c, "owner", "admin123"); k = tok(c, "cocina", "cocina123"); P = S
+        c.post(f"{P}/owner/day/close", json={"counted_cash_cents": 0, "force": True}, headers=w); assert c.post(f"{P}/owner/day/open", json={}, headers=w).status_code == 201  # dia limpio
+        its = {i["name"]: i for g in c.get(f"{P}/menu").json()["categories"] for i in g["items"]}
+        assert mm.eta_minutes([10, 8, 7], 30) == 15 and mm.eta_minutes([8], 30) == 8 and mm.eta_minutes([8, 8], 100) == 16 and mm.eta_minutes([], 30) == 0
+        two = [{"item_id": its["Hamburguesa de ternera"]["id"], "qty": 1}, {"item_id": its["Lahmacun"]["id"], "qty": 1}]  # 10 min + 9 min
+        o = c.post(f"{P}/orders", json={"customer_name": "Ali", "channel": "table", "table_no": "3", "lines": two}).json(); assert o["eta_minutes"] == 13 and o["total_cents"] == 1200
+        assert c.patch(f"{P}/owner/settings", json={"extra_item_pct": 100}, headers=w).status_code == 200
+        assert c.post(f"{P}/orders", json={"customer_name": "Bo", "channel": "takeaway", "lines": two}).json()["eta_minutes"] == 19
+        assert c.patch(f"{P}/owner/items/{its['Lahmacun']['id']}", json={"prep_minutes": 20}, headers=w).status_code == 200
+        oid = next(x["id"] for x in c.get(f"{P}/owner/orders?scope=today", headers=w).json() if x["track_code"] == o["track_code"]); assert c.get(f"{P}/track/{o['track_code']}").json()["started_at"] is None
+        c.patch(f"{P}/staff/orders/{oid}", json={"status": "preparing"}, headers=k); assert c.get(f"{P}/track/{o['track_code']}").json()["started_at"] is not None
+        for u, role in (("caja", "cashier"), ("sala", "waiter")): assert c.post(f"{P}/owner/staff", json={"username": u, "password": "clave123", "role": role}, headers=w).status_code == 201
+        cj = tok(c, "caja", "clave123"); wt = tok(c, "sala", "clave123")
+        assert c.get(f"{P}/owner/orders?scope=live", headers=cj).status_code == 200 and c.get(f"{P}/owner/staff", headers=cj).status_code == 403 and c.post(f"{P}/owner/day/close", json={"counted_cash_cents": 0}, headers=cj).status_code == 403
+        assert c.get(f"{P}/owner/orders?scope=live", headers=wt).status_code == 403 and c.get(f"{P}/staff/orders", headers=wt).status_code == 200
+        a1 = c.post(f"{P}/alerts", json={"table_no": "3", "reason": "bill"}).json(); assert c.post(f"{P}/alerts", json={"table_no": "3"}).json()["id"] == a1["id"] and c.post(f"{P}/alerts", json={"table_no": "99"}).status_code == 422
+        assert len(c.get(f"{P}/staff/alerts", headers=wt).json()) == 1 and c.get(f"{P}/staff/alerts", headers=k).status_code == 403
+        assert c.post(f"{P}/staff/alerts/{a1['id']}/resolve", headers=wt).status_code == 200 and c.get(f"{P}/staff/alerts", headers=wt).json() == []
+        assert c.patch(f"{P}/owner/orders/{oid}", json={"paid": True}, headers=cj).status_code == 200  # el cajero cobra: 1200 en efectivo
+        assert c.post(f"{P}/owner/expenses", json={"description": "Pan", "amount_cents": 500}, headers=w).status_code == 201
+        st = c.get(f"{P}/owner/day", headers=w).json(); assert st["open"] and st["cash_cents"] == 1200 and st["expected_cash_cents"] == 700 and st["expenses_cents"] == 500 and len(st["unpaid"]) == 1
+        assert c.post(f"{P}/owner/day/close", json={"counted_cash_cents": 700}, headers=w).status_code == 409  # hay un pedido sin cobrar
+        cl = c.post(f"{P}/owner/day/close", json={"counted_cash_cents": 650, "notes": "ok", "force": True}, headers=w).json()
+        rp = c.get(f"{P}/day-report/{cl['share_code']}").json(); assert rp["difference_cents"] == -50 and rp["net_cents"] == 700 and rp["notes"] == "ok" and rp["restaurant"]["name"] == "Star Kebab"
+        for lg in ("es", "en"): pdf = c.get(f"/r/star-kebab/day/{cl['share_code']}.pdf?lang={lg}&dl=1"); assert pdf.content[:4] == b"%PDF" and "attachment" in pdf.headers["content-disposition"]
+        assert c.get(f"/r/star-kebab/day/{cl['share_code']}").status_code == 200 and c.get(f"{P}/day-report/nope").status_code == 404
+        dl = c.get(f"{P}/owner/days", headers=w).json(); assert dl[0]["difference_cents"] == -50
+        assert c.post(f"{P}/owner/days/{dl[0]['id']}/email", json={"to": "a@b.es"}, headers=w).status_code == 503
+        sent = []; monkeypatch.setattr(mm, "send_mail", lambda *a: sent.append(a)); assert c.post(f"{P}/owner/days/{dl[0]['id']}/email", json={"to": "a@b.es", "lang": "en"}, headers=w).status_code == 200 and sent[0][0] == "a@b.es" and sent[0][3][:4] == b"%PDF"
+        assert c.post(f"{P}/owner/day/open", json={"opening_cash_cents": 10000}, headers=w).status_code == 201 and c.post(f"{P}/owner/day/open", json={}, headers=w).status_code == 409
+        assert c.get(f"{P}/owner/day", headers=w).json()["opening_cash_cents"] == 10000
+
+
+def test_legal_2fa_roles_subscription_modify_backup(monkeypatch):
+    import gzip, json as js, sqlite3, time as tm, app.main as mm
+    from app import twofa, backup as bk
+    from app.db import engine
+    from sqlmodel import Session
+    mm.HITS.clear(); P = S
+    with TestClient(app) as c:
+        w = tok(c, "owner", "admin123"); its = {i["name"]: i for g in c.get(f"{P}/menu").json()["categories"] for i in g["items"]}; L1, L2 = its["Lahmacun"]["id"], its["Lahmacun con kebap"]["id"]
+        def order(item, qty=1, **k): return c.post(f"{P}/orders", json={"customer_name": "Ana", "channel": "takeaway", "lines": [{"item_id": item, "qty": qty}], **k}).json()
+        def oid_of(o): return next(x["id"] for x in c.get(f"{P}/owner/orders?scope=live", headers=w).json() if x["track_code"] == o["track_code"])
+        # ---- facturas conformes: numeracion, IVA, huella encadenada, rectificativa
+        assert c.put(f"{P}/owner/fiscal", json={"legal_name": "Star Kebab SL", "nif": "12345678A", "address": "Calle Mayor 1, Madrid", "vat_pct": 10}, headers=w).status_code == 422  # letra de control incorrecta
+        assert c.put(f"{P}/owner/fiscal", json={"legal_name": "Star Kebab SL", "nif": "12345678Z", "address": "Calle Mayor 1, Madrid", "vat_pct": 10}, headers=w).status_code == 200
+        o1, o2 = order(L1), order(L2); i1, i2 = oid_of(o1), oid_of(o2)
+        for i in (i1, i2): assert c.patch(f"{P}/owner/orders/{i}", json={"paid": True}, headers=w).status_code == 200
+        inv = c.get(f"{P}/owner/invoices", headers=w).json(); a, b = inv[1], inv[0]
+        assert a["total_cents"] == 550 and a["base_cents"] == 500 and a["vat_cents"] == 50 and b["total_cents"] == 750 and b["base_cents"] == 682 and b["vat_cents"] == 68
+        assert int(b["full_number"][-6:]) == int(a["full_number"][-6:]) + 1 and a["full_number"].startswith("S20") and c.get(f"{P}/owner/invoices/verify", headers=w).json()["ok"]
+        assert c.patch(f"{P}/owner/orders/{i1}", json={"paid": False}, headers=w).status_code == 409  # no se "des-cobra" una factura emitida
+        assert c.put(f"{P}/owner/fiscal", json={"legal_name": "X SL", "nif": "B12345674", "address": "Otra calle 5, Madrid"}, headers=w).status_code == 409
+        with Session(engine) as db:
+            from app.models import Invoice
+            row = db.get(Invoice, a["id"]); row.total_cents = 1; db.add(row); db.commit(); assert c.get(f"{P}/owner/invoices/verify", headers=w).json() == {"ok": False, "count": c.get(f"{P}/owner/invoices/verify", headers=w).json()["count"], "broken_at": a["full_number"]}
+            row.total_cents = 550; db.add(row); db.commit()
+        assert c.get(f"{P}/owner/invoices/verify", headers=w).json()["ok"]
+        rc = c.post(f"{P}/owner/invoices/{a['id']}/rectify", json={"reason": "Error de cobro"}, headers=w).json(); assert rc["kind"] == "R5" and rc["total_cents"] == -550 and c.post(f"{P}/owner/invoices/{a['id']}/rectify", json={"reason": "otra vez"}, headers=w).status_code == 409
+        assert c.get(f"{P}/track/{o1['track_code']}").json()["paid"] is False
+        assert c.patch(f"{P}/owner/orders/{i1}", json={"paid": True}, headers=w).status_code == 200 and c.get(f"{P}/receipt/{o1['track_code']}").json()["invoice"]["full_number"] not in (a["full_number"], rc["full_number"])  # nueva factura
+        assert c.get(f"{P}/owner/invoices/verify", headers=w).json()["ok"] and c.get(f"{P}/owner/invoices.csv", headers=w).text.startswith("\ufeffNumero;Fecha;Tipo") and c.get(f"/r/star-kebab/receipt/{o2['track_code']}.pdf").content[:4] == b"%PDF"
+        # ---- un solo cajero, el propietario no se crea desde el equipo
+        for u in c.get(f"{P}/owner/staff", headers=w).json():
+            if u["role"] == "cashier": c.delete(f"{P}/owner/staff/{u['id']}", headers=w)  # restos de otros tests
+        assert c.post(f"{P}/owner/staff", json={"username": "caja1", "password": "clave123", "role": "cashier"}, headers=w).status_code == 201
+        assert c.post(f"{P}/owner/staff", json={"username": "caja2", "password": "clave123", "role": "cashier"}, headers=w).status_code == 409
+        assert c.post(f"{P}/owner/staff", json={"username": "otro", "password": "clave123", "role": "owner"}, headers=w).status_code == 422
+        # ---- 2FA (TOTP) con codigos de recuperacion
+        assert c.post(f"{P}/owner/staff", json={"username": "k2fa", "password": "clave123", "role": "kitchen"}, headers=w).status_code == 201
+        shift = [0]; real = tm.time; monkeypatch.setattr(twofa.time, "time", lambda: real() + shift[0]); k = tok(c, "k2fa", "clave123")
+        cur = lambda sec: twofa.totp_at(sec, int((real() + shift[0]) // 30)); st = c.post(f"{P}/me/2fa/setup", headers=k).json(); sec = st["secret"]; assert st["qr_svg"].startswith("<svg") and st["uri"].startswith("otpauth://totp/")
+        assert c.post(f"{P}/me/2fa/enable", json={"code": "000000"}, headers=k).status_code == 422
+        rec = c.post(f"{P}/me/2fa/enable", json={"code": cur(sec)}, headers=k).json()["recovery_codes"]; assert len(rec) == 8 and c.get(f"{P}/me", headers=k).json()["totp_enabled"]
+        lg = lambda **x: c.post(f"{P}/login", json={"username": "k2fa", "password": "clave123", **x})
+        assert lg().status_code == 401 and lg().json()["detail"] == "2fa_required" and lg(code="123456").json()["detail"] == "2fa_invalid"
+        shift[0] = 60; code = cur(sec); assert lg(code=code).status_code == 200 and lg(code=code).status_code == 401  # un codigo no se reutiliza
+        assert lg(code=rec[0]).status_code == 200 and lg(code=rec[0]).status_code == 401  # recuperacion: un solo uso
+        k = {"Authorization": "Bearer " + lg(code=rec[1]).json()["token"]}; shift[0] = 120
+        assert c.post(f"{P}/me/2fa/disable", json={"password": "mal", "code": cur(sec)}, headers=k).status_code == 401 and c.post(f"{P}/me/2fa/disable", json={"password": "clave123", "code": cur(sec)}, headers=k).status_code == 200 and lg().status_code == 200
+        shift[0] = 180; sec = c.post(f"{P}/me/2fa/setup", headers=k).json()["secret"]; c.post(f"{P}/me/2fa/enable", json={"code": cur(sec)}, headers=k); uid = next(u["id"] for u in c.get(f"{P}/owner/staff", headers=w).json() if u["username"] == "k2fa")
+        assert lg().status_code == 401 and c.post(f"{P}/owner/staff/{uid}/reset-2fa", headers=w).status_code == 200 and lg().status_code == 200  # el propietario puede restablecerlo
+        # ---- modificar pedido
+        o = order(L1, tip_cents=50); oid = oid_of(o)
+        m1 = c.put(f"{P}/track/{o['track_code']}/items", json={"lines": [{"item_id": L2, "qty": 2}]}).json(); t1 = c.get(f"{P}/track/{o['track_code']}").json()
+        assert m1["total_cents"] == 1500 and t1["revision"] == 1 and t1["lines"][0]["item_id"] == L2 and t1["lines"][0]["qty"] == 2 and t1["tip_cents"] == 50
+        kk = tok(c, "cocina", "cocina123"); c.patch(f"{P}/staff/orders/{oid}", json={"status": "preparing"}, headers=kk)
+        assert c.put(f"{P}/track/{o['track_code']}/items", json={"lines": [{"item_id": L1, "qty": 1}]}).status_code == 409  # el cliente ya no puede, la cocina empezo
+        assert c.put(f"{P}/staff/orders/{oid}/items", json={"lines": [{"item_id": L1, "qty": 1}]}, headers=w).status_code == 200 and c.get(f"{P}/track/{o['track_code']}").json()["revision"] == 2
+        assert c.put(f"{P}/staff/orders/{oid}/items", json={"lines": [{"item_id": L1, "qty": 1}]}, headers=kk).status_code == 403
+        c.patch(f"{P}/owner/orders/{oid}", json={"paid": True}, headers=w); assert c.put(f"{P}/staff/orders/{oid}/items", json={"lines": [{"item_id": L1, "qty": 1}]}, headers=w).status_code == 409
+        # ---- suscripcion / consola de plataforma
+        assert c.get("/api/platform/restaurants").status_code == 404; monkeypatch.setenv("PLATFORM_KEY", "clave-plataforma"); H = {"X-Platform-Key": "clave-plataforma"}
+        assert c.get("/api/platform/restaurants", headers={"X-Platform-Key": "mal"}).status_code == 401; rid = next(x["id"] for x in c.get("/api/platform/restaurants", headers=H).json() if x["slug"] == "star-kebab")
+        assert c.patch(f"/api/platform/restaurants/{rid}", json={"status": "suspended"}, headers=H).status_code == 200
+        assert c.post(f"{P}/orders", json={"customer_name": "Z", "channel": "takeaway", "lines": [{"item_id": L1, "qty": 1}]}).status_code == 402 and c.get(f"{P}/menu").json()["restaurant"]["open"] is False
+        assert c.post(f"{P}/login", json={"username": "cocina", "password": "cocina123"}).status_code == 403 and c.post(f"{P}/login", json={"username": "owner", "password": "admin123"}).status_code == 200 and c.get(f"{P}/owner/subscription", headers=w).json()["active"] is False
+        assert c.patch(f"/api/platform/restaurants/{rid}", json={"status": "active", "valid_until": "2000-01-01"}, headers=H).status_code == 200 and c.get(f"{P}/menu").json()["restaurant"]["open"] is False
+        assert c.patch(f"/api/platform/restaurants/{rid}", json={"valid_until": ""}, headers=H).status_code == 200 and c.get(f"{P}/menu").json()["restaurant"]["open"] is True
+        assert c.post(f"/api/platform/restaurants/{rid}/reset-owner-password", json={"password": "admin123"}, headers=H).status_code == 200
+        # ---- copias de seguridad y restauracion
+        raw = c.get(f"{P}/owner/backup", headers=w); data = js.loads(gzip.decompress(raw.content)); assert data["tables"]["restaurant"][0]["slug"] == "star-kebab" and len(data["tables"]["invoice"]) >= 3
+        with Session(engine) as db: newr = bk.import_restaurant(db, data)
+        assert newr.slug == "star-kebab-restored" and len(c.get(f"/api/r/{newr.slug}/menu").json()["categories"]) == len(c.get(f"{P}/menu").json()["categories"])
+        w2 = {"Authorization": "Bearer " + c.post(f"/api/r/{newr.slug}/login", json={"username": "owner", "password": "admin123"}).json()["token"]}; assert c.get(f"/api/r/{newr.slug}/owner/invoices/verify", headers=w2).json()["ok"]
+        run = c.post(f"{P}/owner/backups/run", headers=w).json()["files"]; assert len(run) == 1 and [x["name"] for x in c.get(f"{P}/owner/backups", headers=w).json()] == run
+        assert c.get(f"{P}/owner/backups/{run[0]}", headers=w).status_code == 200 and c.get(f"{P}/owner/backups/../x", headers=w).status_code in (404, 422) and c.get(f"{P}/owner/backups/otro-20260101-0000.json.gz", headers=w).status_code == 404
+        bk.run_backup(); snap = next(bk.bdir().glob("db-*.sqlite")); assert sqlite3.connect(snap).execute("select count(*) from invoice").fetchone()[0] >= 3
