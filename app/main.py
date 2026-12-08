@@ -1,4 +1,4 @@
-import csv, io, math, smtplib, os, re, json, unicodedata, hmac, hashlib, secrets, time, collections
+import csv, io, math, smtplib, os, types, re, json, unicodedata, hmac, hashlib, secrets, time, collections
 from datetime import datetime, timedelta
 from pathlib import Path
 import jwt, segno
@@ -14,8 +14,8 @@ from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select, func
 from .db import engine
-from . import fiscal, twofa, backup as bk
-from .models import Restaurant, User, Category, Item, Order, OrderLine, OptionGroup, Option, DiningTable, BusinessDay, Expense, TableAlert, Invoice, now
+from . import fiscal, twofa, billing, backup as bk
+from .models import Restaurant, User, Category, Item, Order, OrderLine, OptionGroup, Option, DiningTable, BusinessDay, Expense, TableAlert, Invoice, Plan, SubPayment, PlatformLog, WeeklyMenuItem, now
 
 SECRET = os.getenv("SECRET_KEY", "dev-only-change-me")
 if os.getenv("ENV") == "production" and SECRET == "dev-only-change-me": raise RuntimeError("Define SECRET_KEY en produccion")
@@ -122,7 +122,7 @@ def add_group(db, r, item, name, opts, required=False, multi=False, name_en=None
     db.commit()
 
 def seed(db):
-    r = Restaurant(slug="star-kebab", name="Star Kebab", plan="demo"); db.add(r); db.commit(); db.refresh(r)
+    r = Restaurant(slug="star-kebab", name="Star Kebab", plan="demo", created_at=now()); db.add(r); db.commit(); db.refresh(r)
     db.add(User(restaurant_id=r.id, username="owner", password_hash=hp(os.getenv("OWNER_PASSWORD", "admin123")), role="owner"))
     db.add(User(restaurant_id=r.id, username="cocina", password_hash=hp(os.getenv("KITCHEN_PASSWORD", "cocina123")), role="kitchen"))
     for n in range(1, 11): db.add(DiningTable(restaurant_id=r.id, number=n))
@@ -160,12 +160,21 @@ def after_backup(files):  # envia la copia al email configurado por cada restaur
 def startup():
     cfg = Config(str(ROOT / "alembic.ini")); cfg.set_main_option("script_location", str(ROOT / "migrations")); command.upgrade(cfg, "head")
     with Session(engine) as db:
+        billing.seed_plans(db)
         if not db.exec(select(Restaurant)).first(): seed(db)
-    bk.start_scheduler(after_backup)
+    bk.start_scheduler(after_backup); billing.start_scheduler(send_mail)
 
 @app.get("/healthz")
 def healthz(): return {"ok": True}
 
+def weekly_days(db, r):
+    days = [[] for _ in range(7)]
+    for w in db.exec(select(WeeklyMenuItem).where(WeeklyMenuItem.restaurant_id == r.id).order_by(WeeklyMenuItem.weekday, WeeklyMenuItem.sort, WeeklyMenuItem.id)).all(): days[w.weekday].append(w.item_id)
+    return days
+def weekly_state(db, r):  # "hoy" segun la hora del restaurante (Europa/Madrid por defecto), no la del movil del cliente
+    if not r.weekly_menu or not billing.features(db, r)["weekly_menu"]: return {"enabled": False}
+    return {"enabled": True, "today": datetime.now(fiscal.ZoneInfo(os.getenv("RESTAURANT_TZ", "Europe/Madrid"))).weekday(), "days": weekly_days(db, r)}
+class WeeklyIn(BaseModel): enabled: bool; days: list[list[int]] = Field(min_length=7, max_length=7)
 @app.get("/api/r/{slug}/menu")
 def menu(r=Depends(rest), db=Depends(get_db)):
     cats = db.exec(select(Category).where(Category.restaurant_id == r.id).order_by(Category.sort, Category.id)).all()
@@ -173,7 +182,7 @@ def menu(r=Depends(rest), db=Depends(get_db)):
     gs = db.exec(select(OptionGroup).where(OptionGroup.restaurant_id == r.id).order_by(OptionGroup.sort, OptionGroup.id)).all()
     os_ = db.exec(select(Option).where(Option.group_id.in_([g.id for g in gs]))).all() if gs else []
     grp = lambda i: [{"id": g.id, "name": g.name, "name_en": g.name_en, "required": g.required, "multi": g.multi, "options": [o.model_dump(exclude={"group_id"}) for o in os_ if o.group_id == g.id]} for g in gs if g.item_id == i.id]
-    return {"restaurant": {"name": r.name, "slug": r.slug, "extra_item_pct": r.extra_item_pct, "open": is_active(r)}, "categories": [{"id": c.id, "name": c.name, "name_en": c.name_en, "items": [{**i.model_dump(), "groups": grp(i)} for i in items if i.category_id == c.id]} for c in cats]}
+    return {"restaurant": {"name": r.name, "slug": r.slug, "extra_item_pct": r.extra_item_pct, "open": is_active(r), "features": billing.features(db, r)}, "weekly": weekly_state(db, r), "categories": [{"id": c.id, "name": c.name, "name_en": c.name_en, "items": [{**i.model_dump(), "groups": grp(i)} for i in items if i.category_id == c.id]} for c in cats]}
 
 def eta_minutes(units, pct):  # el plato mas lento + un % del resto (se cocinan en paralelo)
     if not units: return 0
@@ -192,9 +201,11 @@ def set_status(o, status):
     o.status = status
     if status == "preparing" and not o.started_at: o.started_at = now()
 
-def is_active(r): return r.status in ("trial", "active") and (r.valid_until is None or now() <= r.valid_until + timedelta(days=3))
+is_active = billing.is_active
 def need_active(r):
     if not is_active(r): raise HTTPException(402, "Restaurante no disponible")
+def need_feat(db, r, name):
+    if not billing.features(db, r).get(name, True): raise HTTPException(402, f"Tu plan no incluye esta funcion ({name})")
 def build_lines(db, r, lines_in):
     ids = {l.item_id for l in lines_in}
     items = {i.id: i for i in db.exec(select(Item).where(Item.restaurant_id == r.id, Item.id.in_(ids)))}
@@ -283,9 +294,11 @@ def signup(b: SignupIn, request: Request, db=Depends(get_db)):
     base_ = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", b.restaurant_name.lower()).encode("ascii", "ignore").decode()).strip("-")[:30] or "restaurante"
     slug, n = base_, 1
     while db.exec(select(Restaurant).where(Restaurant.slug == slug)).first(): n += 1; slug = f"{base_}-{n}"
-    r = Restaurant(slug=slug, name=b.restaurant_name.strip(), plan="trial", status="trial", valid_until=now() + timedelta(days=30)); db.add(r); db.commit(); db.refresh(r)
+    tp = billing.plan_of(db, "trial"); r = Restaurant(slug=slug, name=b.restaurant_name.strip(), plan="trial", status="trial", valid_until=now() + timedelta(days=tp.trial_days if tp else 30), created_at=now())
+    if tp: billing.apply_plan(r, tp)
+    db.add(r); db.commit(); db.refresh(r)
     ow = User(restaurant_id=r.id, username=email, password_hash=hp(b.password), role="owner"); db.add(ow)
-    for t in range(1, b.tables + 1): db.add(DiningTable(restaurant_id=r.id, number=t))
+    for t in range(1, min(b.tables, r.max_tables) + 1): db.add(DiningTable(restaurant_id=r.id, number=t))
     db.commit(); db.refresh(ow); return {"slug": slug, "token": make_token(r, "owner", ow.id)}
 
 @app.post("/api/r/{slug}/track/{code}/cancel")
@@ -334,6 +347,7 @@ def staff_list(r=Depends(owner), db=Depends(get_db)):
 def staff_add(b: StaffIn, r=Depends(owner), db=Depends(get_db)):
     if db.exec(select(User).where(User.restaurant_id == r.id, User.username == b.username)).first(): raise HTTPException(409, "Ese usuario ya existe")
     team = db.exec(select(User).where(User.restaurant_id == r.id, User.role != "owner")).all()
+    if b.role in ("cashier", "waiter"): need_feat(db, r, "team_roles")
     if b.role == "cashier" and any(u.role == "cashier" for u in team): raise HTTPException(409, "Ya existe un cajero")
     if len(team) >= r.max_staff: raise HTTPException(422, f"Tu plan permite hasta {r.max_staff} cuentas de equipo")
     db.add(User(restaurant_id=r.id, username=b.username, password_hash=hp(b.password), role=b.role)); db.commit(); return {"ok": True}
@@ -377,10 +391,12 @@ def day_state(r=Depends(owner), db=Depends(get_db)):
     d, start = since(db, r); cur = d or BusinessDay(restaurant_id=r.id, opened_at=start); return {"open": bool(d), **day_snapshot(db, r, cur, now())}
 @app.post("/api/r/{slug}/owner/day/open", status_code=201)
 def day_open(b: DayOpenIn, r=Depends(owner), db=Depends(get_db)):
+    need_feat(db, r, "cash_close")
     if current_day(db, r): raise HTTPException(409, "Ya hay un dia abierto")
     d = BusinessDay(restaurant_id=r.id, opening_cash_cents=b.opening_cash_cents, share_code=secrets.token_urlsafe(12)); db.add(d); db.commit(); return {"id": d.id}
 @app.post("/api/r/{slug}/owner/day/close")
 def day_close(b: DayCloseIn, r=Depends(owner), db=Depends(get_db)):
+    need_feat(db, r, "cash_close")
     d = current_day(db, r)
     if not d: raise HTTPException(409, "No hay un dia abierto")
     end = now(); rep = day_report(db, r, d.opened_at, end)
@@ -395,6 +411,7 @@ def days(r=Depends(owner), db=Depends(get_db)):
     return out
 @app.post("/api/r/{slug}/owner/expenses", status_code=201)
 def expense_add(b: ExpenseIn, r=Depends(owner), db=Depends(get_db)):
+    need_feat(db, r, "cash_close")
     ensure_day(db, r); e = Expense(restaurant_id=r.id, **b.model_dump()); db.add(e); db.commit(); return {"id": e.id}
 @app.delete("/api/r/{slug}/owner/expenses/{eid}")
 def expense_del(eid: int, r=Depends(owner), db=Depends(get_db)):
@@ -440,7 +457,8 @@ def page_day(slug: str, code: str): return FileResponse(ROOT / "static/dayreport
 def send_mail(to, subject, body, pdf, fname, subtype="pdf"):
     host = os.getenv("SMTP_HOST")
     if not host: raise HTTPException(503, "Correo no configurado")
-    msg = EmailMessage(); msg["From"] = os.getenv("SMTP_FROM", os.getenv("SMTP_USER", "")); msg["To"] = to; msg["Subject"] = subject; msg.set_content(body); msg.add_attachment(pdf, maintype="application", subtype=subtype, filename=fname)
+    msg = EmailMessage(); msg["From"] = os.getenv("SMTP_FROM", os.getenv("SMTP_USER", "")); msg["To"] = to; msg["Subject"] = subject; msg.set_content(body)
+    if pdf is not None: msg.add_attachment(pdf, maintype="application", subtype=subtype, filename=fname)
     try:
         with smtplib.SMTP(host, int(os.getenv("SMTP_PORT", "587")), timeout=20) as s:
             s.starttls()
@@ -457,7 +475,7 @@ def day_email(did: int, b: EmailIn, request: Request, r=Depends(owner), db=Depen
 
 @app.post("/api/r/{slug}/alerts", status_code=201)
 def alert_create(b: AlertIn, request: Request, bg: BackgroundTasks, r=Depends(rest), db=Depends(get_db)):
-    limit(request, "alert", 6); need_active(r)
+    limit(request, "alert", 6); need_active(r); need_feat(db, r, "table_alerts")
     if not b.table_no.isdigit() or not db.exec(select(DiningTable).where(DiningTable.restaurant_id == r.id, DiningTable.number == int(b.table_no))).first(): raise HTTPException(422, "Mesa no valida")
     a = db.exec(select(TableAlert).where(TableAlert.restaurant_id == r.id, TableAlert.table_no == b.table_no, TableAlert.resolved_at == None)).first()  # noqa: E711
     if not a: a = TableAlert(restaurant_id=r.id, table_no=b.table_no, reason=b.reason); db.add(a); db.commit(); db.refresh(a); bg.add_task(hub.pub, f"k:{r.id}")
@@ -491,7 +509,7 @@ def owner_order_update(oid: int, b: OwnerOrderIn, bg: BackgroundTasks, r=Depends
             o.paid = v; o.paid_at = now() if v and not o.paid_at else (o.paid_at if v else None)
         else: setattr(o, k, v)
     db.add(o); db.commit()
-    if o.paid and not was_paid: fiscal.issue_invoice(db, r, o)
+    if o.paid and not was_paid and billing.features(db, r)["invoices"]: fiscal.issue_invoice(db, r, o)
     bg.add_task(hub.pub, f"k:{r.id}"); bg.add_task(hub.pub, f"t:{o.track_code}"); return {"ok": True}
 
 def receipt_data(r, code, db):
@@ -614,6 +632,18 @@ def page_table(slug: str, n: int): return FileResponse(ROOT / "static/index.html
 def inv_dict(i, code=None):
     return {"id": i.id, "full_number": i.full_number, "kind": i.kind, "fecha": i.fecha_exp, "issued_at": i.issued_at.isoformat(), "total_cents": i.total_cents, "base_cents": i.base_cents, "vat_cents": i.vat_cents, "vat_pct": i.vat_pct,
             "tip_cents": i.tip_cents, "payment_method": i.payment_method, "customer_name": i.customer_name, "order_id": i.order_id, "rectifies_id": i.rectifies_id, "reason": i.reason, "hash": i.hash, "code": code}
+@app.get("/api/r/{slug}/owner/weekly")
+def weekly_get(r=Depends(owner), db=Depends(get_db)): return {"enabled": bool(r.weekly_menu), "days": weekly_days(db, r), "available": billing.features(db, r)["weekly_menu"]}
+@app.put("/api/r/{slug}/owner/weekly")
+def weekly_put(b: WeeklyIn, r=Depends(owner), db=Depends(get_db)):
+    need_feat(db, r, "weekly_menu"); ids = {i for d in b.days for i in d}
+    mine = {i.id for i in db.exec(select(Item).where(Item.restaurant_id == r.id, Item.id.in_(ids or {0})))}
+    if ids - mine or any(len(d) > 60 for d in b.days): raise HTTPException(422, "Plato no valido")
+    for w in db.exec(select(WeeklyMenuItem).where(WeeklyMenuItem.restaurant_id == r.id)).all(): db.delete(w)
+    db.commit()
+    for wd, d in enumerate(b.days):
+        for n, iid in enumerate(dict.fromkeys(d)): db.add(WeeklyMenuItem(restaurant_id=r.id, weekday=wd, item_id=iid, sort=n))
+    r.weekly_menu = int(b.enabled); db.add(r); db.commit(); return {"ok": True}
 @app.get("/api/r/{slug}/owner/fiscal")
 def fiscal_get(r=Depends(owner)): return {"legal_name": r.legal_name, "nif": r.nif, "address": r.address, "vat_pct": r.vat_pct, "backup_email": r.backup_email, "ready": bool(r.legal_name and r.nif and r.address)}
 @app.put("/api/r/{slug}/owner/fiscal")
@@ -692,38 +722,205 @@ def backup_get(name: str, r=Depends(owner)):
 @app.put("/api/r/{slug}/owner/backup-email")
 def backup_email(b: BackupMailIn, r=Depends(owner), db=Depends(get_db)): r.backup_email = b.email; db.add(r); db.commit(); return {"ok": True}
 
-# ---------------- suscripcion y consola de plataforma ----------------
+# ---------------- suscripcion: duenos y consola de plataforma ----------------
+class CheckoutIn(BaseModel): plan: str = Field(max_length=20); cycle: str = Field("month", pattern="^(month|year)$")
+class PlanIn(BaseModel):
+    code: str = Field(pattern=r"^[a-z0-9_-]{2,20}$"); name: str = Field(min_length=2, max_length=40); description: str = Field("", max_length=200)
+    price_month_cents: int = Field(0, ge=0, le=1_000_000); price_year_cents: int = Field(0, ge=0, le=10_000_000); trial_days: int = Field(0, ge=0, le=365)
+    max_tables: int = Field(20, ge=0, le=500); max_staff: int = Field(5, ge=0, le=200); features: dict[str, bool] = Field(default_factory=dict)
+    active: bool = True; public: bool = True; sort: int = 0; pay_link_month: str = Field("", pattern=r"^(https://.{3,290})?$"); pay_link_year: str = Field("", pattern=r"^(https://.{3,290})?$")
+class PayIn(BaseModel):
+    amount_cents: int = Field(ge=0, le=100_000_000); method: str = Field("bank", pattern="^(bank|cash|bizum|card|paypal|other)$"); months: int = Field(1, ge=0, le=36)
+    plan: str | None = Field(None, max_length=20); reference: str = Field("", max_length=100); note: str = Field("", max_length=200)
+class ExtendIn(BaseModel): days: int = Field(ge=1, le=365); reason: str = Field("", max_length=200)
+class PlatLogin(BaseModel): key: str = Field(max_length=200); code: str = Field("", max_length=10)
+PLAT_STEP = [0]
+def plan_dict(p, full=False):
+    d = {"code": p.code, "name": p.name, "description": p.description, "price_month_cents": p.price_month_cents, "price_year_cents": p.price_year_cents, "trial_days": p.trial_days, "max_tables": p.max_tables, "max_staff": p.max_staff,
+         "features": {f: bool(json.loads(p.features_json or "{}").get(f, True)) for f in billing.FEATURES}}
+    if full: d.update({"active": bool(p.active), "public": bool(p.public), "sort": p.sort, "pay_link_month": p.pay_link_month, "pay_link_year": p.pay_link_year})
+    return d
+@app.get("/api/plans")
+def public_plans(db=Depends(get_db)): return [plan_dict(p) for p in db.exec(select(Plan).where(Plan.active == 1, Plan.public == 1).order_by(Plan.sort, Plan.id)).all()]
+@app.get("/pricing")
+def page_pricing(): return FileResponse(ROOT / "static/pricing.html")
+
 @app.get("/api/r/{slug}/owner/subscription")
 def subscription(r=Depends(owner), db=Depends(get_db)):
-    return {"plan": r.plan, "status": r.status, "valid_until": r.valid_until.isoformat() if r.valid_until else None, "active": is_active(r), "max_tables": r.max_tables, "max_staff": r.max_staff,
-            "staff_count": len(db.exec(select(User).where(User.restaurant_id == r.id, User.role != "owner")).all())}
+    p = billing.plan_of(db, r.plan); days = (r.valid_until.date() - now().date()).days if r.valid_until else None
+    pays = db.exec(select(SubPayment).where(SubPayment.restaurant_id == r.id).order_by(SubPayment.id.desc()).limit(10)).all()
+    return {"plan": r.plan, "plan_name": p.name if p else r.plan, "status": r.status, "effective": billing.effective_status(r), "valid_until": r.valid_until.isoformat() if r.valid_until else None, "days_left": days, "active": is_active(r),
+            "cycle": r.billing_cycle, "discount_pct": r.discount_pct, "cancel_at_period_end": bool(r.cancel_at_period_end), "price_month_cents": p.price_month_cents if p else 0, "price_year_cents": p.price_year_cents if p else 0,
+            "max_tables": r.max_tables, "max_staff": r.max_staff, "staff_count": len(db.exec(select(User).where(User.restaurant_id == r.id, User.role != "owner")).all()),
+            "tables_used": len(db.exec(select(DiningTable).where(DiningTable.restaurant_id == r.id)).all()), "features": billing.features(db, r), "stripe": billing.stripe_on(), "can_portal": billing.stripe_on() and bool(r.stripe_customer_id),
+            "instructions": os.getenv("PAYMENT_INSTRUCTIONS", ""), "payments": [{"at": x.created_at.isoformat(), "amount_cents": x.amount_cents, "method": x.method, "plan": x.plan_code, "months": x.months, "reference": x.reference} for x in pays],
+            "plans": [plan_dict(x) for x in db.exec(select(Plan).where(Plan.active == 1, Plan.public == 1).order_by(Plan.sort, Plan.id)).all() if x.code != "trial"]}
+@app.post("/api/r/{slug}/owner/subscription/checkout")
+def sub_checkout(b: CheckoutIn, request: Request, r=Depends(owner), db=Depends(get_db)):
+    p = billing.plan_of(db, b.plan)
+    if not p or not p.active or not p.public or p.code == "trial": raise HTTPException(422, "Plan no disponible")
+    amount = billing.price_cents(r, p, b.cycle)
+    if billing.stripe_on():
+        try: return {"mode": "stripe", "url": billing.stripe_checkout(r, p, b.cycle, base(request))}
+        except Exception: raise HTTPException(502, "No se pudo iniciar el pago")
+    billing.log(db, "plan_request", r.id, json.dumps({"plan": p.code, "cycle": b.cycle, "amount_cents": amount, "restaurant": r.name}))
+    link = p.pay_link_year if b.cycle == "year" else p.pay_link_month
+    return {"mode": "link", "url": link, "amount_cents": amount} if link else {"mode": "manual", "amount_cents": amount, "instructions": os.getenv("PAYMENT_INSTRUCTIONS", "")}
+@app.post("/api/r/{slug}/owner/subscription/portal")
+def sub_portal(request: Request, r=Depends(owner)):
+    if not (billing.stripe_on() and r.stripe_customer_id): raise HTTPException(409, "No disponible")
+    try: return {"url": billing.stripe_portal(r, base(request))}
+    except Exception: raise HTTPException(502, "No se pudo abrir el portal")
+@app.post("/api/r/{slug}/owner/subscription/cancel")
+def sub_cancel(r=Depends(owner), db=Depends(get_db)):
+    if r.stripe_subscription_id and billing.stripe_on():
+        try: billing.stripe_cancel(r, True)
+        except Exception: raise HTTPException(502, "No se pudo cancelar")
+    r.cancel_at_period_end = 1; db.add(r); db.commit(); billing.log(db, "cancel_request", r.id, "cancel at period end"); return {"ok": True}
+@app.post("/api/r/{slug}/owner/subscription/resume")
+def sub_resume(r=Depends(owner), db=Depends(get_db)):
+    if r.stripe_subscription_id and billing.stripe_on():
+        try: billing.stripe_cancel(r, False)
+        except Exception: raise HTTPException(502, "No se pudo reanudar")
+    r.cancel_at_period_end = 0; db.add(r); db.commit(); return {"ok": True}
+@app.post("/api/stripe/webhook")
+async def stripe_webhook(request: Request, db=Depends(get_db)):
+    secret = os.getenv("STRIPE_WEBHOOK_SECRET")
+    if not secret: raise HTTPException(404)
+    payload = await request.body()
+    if not billing.verify_stripe(payload, request.headers.get("stripe-signature", ""), secret): raise HTTPException(400, "firma invalida")
+    return {"ok": True, "result": billing.handle_stripe_event(db, json.loads(payload))}
+
+def plat_token(): return jwt.encode({"plat": 1, "exp": datetime.utcnow() + timedelta(hours=8)}, SECRET, algorithm="HS256")
 def platform_auth(request: Request):
     key = os.getenv("PLATFORM_KEY")
     if not key: raise HTTPException(404)
-    limit(request, "platform", 60)
-    if not hmac.compare_digest(request.headers.get("x-platform-key", ""), key): raise HTTPException(401, "auth")
+    limit(request, "platform", 240); a = request.headers.get("authorization", "")
+    if a.startswith("Bearer "):
+        try:
+            if jwt.decode(a[7:], SECRET, algorithms=["HS256"]).get("plat"): return
+        except Exception: pass
+    if not os.getenv("PLATFORM_TOTP_SECRET") and hmac.compare_digest(request.headers.get("x-platform-key", ""), key): return
+    raise HTTPException(401, "auth")
+@app.post("/api/platform/login")
+def plat_login(b: PlatLogin, request: Request):
+    key = os.getenv("PLATFORM_KEY")
+    if not key: raise HTTPException(404)
+    limit(request, "platlogin", 10)
+    if not hmac.compare_digest(b.key, key): raise HTTPException(401, "auth")
+    sec = os.getenv("PLATFORM_TOTP_SECRET")
+    if sec:
+        u = types.SimpleNamespace(totp_secret=sec, totp_last_step=PLAT_STEP[0])
+        if not twofa.totp_ok(u, b.code): raise HTTPException(401, "2fa")
+        PLAT_STEP[0] = u.totp_last_step
+    return {"token": plat_token()}
+def plat_row(db, r):
+    ow = db.exec(select(User).where(User.restaurant_id == r.id, User.role == "owner")).first(); p = billing.plan_of(db, r.plan)
+    return {"id": r.id, "slug": r.slug, "name": r.name, "plan": r.plan, "plan_name": p.name if p else r.plan, "status": r.status, "effective": billing.effective_status(r), "valid_until": r.valid_until.date().isoformat() if r.valid_until else "",
+            "days_left": (r.valid_until.date() - now().date()).days if r.valid_until else None, "cycle": r.billing_cycle, "discount_pct": r.discount_pct, "max_tables": r.max_tables, "max_staff": r.max_staff, "billing_email": r.billing_email, "notes": r.notes,
+            "owner": ow.username if ow else "", "orders": db.exec(select(func.count(Order.id)).where(Order.restaurant_id == r.id)).one(), "active": is_active(r), "mrr_cents": billing.mrr_cents(db, r), "cancel": bool(r.cancel_at_period_end),
+            "tables": db.exec(select(func.count(DiningTable.id)).where(DiningTable.restaurant_id == r.id)).one(), "staff": len(db.exec(select(User).where(User.restaurant_id == r.id, User.role != "owner")).all()), "created": r.created_at.isoformat() if r.created_at else ""}
 @app.get("/api/platform/restaurants", dependencies=[Depends(platform_auth)])
-def plat_list(db=Depends(get_db)):
-    out = []
-    for r in db.exec(select(Restaurant).order_by(Restaurant.id)).all():
-        ow = db.exec(select(User).where(User.restaurant_id == r.id, User.role == "owner")).first()
-        out.append({"id": r.id, "slug": r.slug, "name": r.name, "plan": r.plan, "status": r.status, "valid_until": r.valid_until.date().isoformat() if r.valid_until else "", "max_tables": r.max_tables, "max_staff": r.max_staff,
-                    "owner": ow.username if ow else "", "orders": db.exec(select(func.count(Order.id)).where(Order.restaurant_id == r.id)).one(), "active": is_active(r)})
-    return out
+def plat_list(db=Depends(get_db)): return [plat_row(db, r) for r in db.exec(select(Restaurant).order_by(Restaurant.id)).all()]
+class PlatPatch(BaseModel):
+    plan: str | None = Field(None, max_length=20); status: str | None = Field(None, pattern="^(trial|active|suspended|cancelled)$"); valid_until: str | None = Field(None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    max_tables: int | None = Field(None, ge=0, le=500); max_staff: int | None = Field(None, ge=0, le=200); billing_cycle: str | None = Field(None, pattern="^(month|year)$")
+    discount_pct: int | None = Field(None, ge=0, le=100); notes: str | None = Field(None, max_length=500); billing_email: str | None = Field(None, pattern=r"^$|^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=120)
 @app.patch("/api/platform/restaurants/{rid}", dependencies=[Depends(platform_auth)])
 def plat_patch(rid: int, b: PlatPatch, db=Depends(get_db)):
     r = db.get(Restaurant, rid)
     if not r: raise HTTPException(404)
-    for k, v in b.model_dump(exclude_unset=True).items():
+    d = b.model_dump(exclude_unset=True)
+    if d.get("plan"):
+        p = billing.plan_of(db, d.pop("plan"))
+        if not p: raise HTTPException(422, "Plan desconocido")
+        billing.apply_plan(r, p)
+    for k, v in d.items():
         if v is None: continue
         if k == "valid_until": r.valid_until = datetime.strptime(v, "%Y-%m-%d") + timedelta(hours=23, minutes=59) if v else None
         else: setattr(r, k, v)
-    db.add(r); db.commit(); return {"ok": True}
+    db.add(r); db.commit(); billing.log(db, "update", r.id, json.dumps(b.model_dump(exclude_unset=True))); return {"ok": True}
+@app.post("/api/platform/restaurants/{rid}/payments", status_code=201, dependencies=[Depends(platform_auth)])
+def plat_payment(rid: int, b: PayIn, db=Depends(get_db)):
+    r = db.get(Restaurant, rid)
+    if not r: raise HTTPException(404)
+    if b.plan:
+        p = billing.plan_of(db, b.plan)
+        if not p: raise HTTPException(422, "Plan desconocido")
+        billing.apply_plan(r, p)
+    r.cancel_at_period_end = 0; billing.record_payment(db, r, b.amount_cents, b.method, b.months, b.plan or "", b.reference, b.note)
+    return {"valid_until": r.valid_until.isoformat() if r.valid_until else None}
+@app.post("/api/platform/restaurants/{rid}/extend", dependencies=[Depends(platform_auth)])
+def plat_extend(rid: int, b: ExtendIn, db=Depends(get_db)):
+    r = db.get(Restaurant, rid)
+    if not r: raise HTTPException(404)
+    r.valid_until = max(now(), r.valid_until or now()) + timedelta(days=b.days); db.add(r); db.commit(); billing.log(db, "extend", r.id, f"+{b.days}d {b.reason}"); return {"valid_until": r.valid_until.isoformat()}
+@app.post("/api/platform/restaurants/{rid}/impersonate", dependencies=[Depends(platform_auth)])
+def plat_impersonate(rid: int, db=Depends(get_db)):
+    r = db.get(Restaurant, rid); u = db.exec(select(User).where(User.restaurant_id == rid, User.role == "owner")).first() if r else None
+    if not r or not u: raise HTTPException(404)
+    billing.log(db, "impersonate", r.id, u.username); t = make_token(r, "owner", u.id); return {"token": t, "url": f"/r/{r.slug}/admin#imp={t}"}
+@app.get("/api/platform/restaurants/{rid}/export", dependencies=[Depends(platform_auth)])
+def plat_export(rid: int, db=Depends(get_db)):
+    r = db.get(Restaurant, rid)
+    if not r: raise HTTPException(404)
+    billing.log(db, "export", r.id, ""); return Response(bk.to_gz(bk.export_restaurant(db, r)), media_type="application/gzip", headers={"Content-Disposition": f'attachment; filename="{r.slug}-export.json.gz"'})
 @app.post("/api/platform/restaurants/{rid}/reset-owner-password", dependencies=[Depends(platform_auth)])
 def plat_reset(rid: int, b: PwResetIn, db=Depends(get_db)):
     u = db.exec(select(User).where(User.restaurant_id == rid, User.role == "owner")).first()
     if not u: raise HTTPException(404)
-    u.password_hash = hp(b.password); u.totp_enabled = 0; u.totp_secret = ""; u.recovery_hashes = ""; db.add(u); db.commit(); return {"ok": True}
+    u.password_hash = hp(b.password); u.totp_enabled = 0; u.totp_secret = ""; u.recovery_hashes = ""; db.add(u); db.commit(); billing.log(db, "reset_password", rid, u.username); return {"ok": True}
+@app.get("/api/platform/dashboard", dependencies=[Depends(platform_auth)])
+def plat_dashboard(db=Depends(get_db)):
+    rows = [plat_row(db, r) for r in db.exec(select(Restaurant)).all()]; counts = collections.Counter(x["effective"] for x in rows); m0 = now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    pays = db.exec(select(SubPayment)).all(); reqs = db.exec(select(PlatformLog).where(PlatformLog.action == "plan_request").order_by(PlatformLog.id.desc()).limit(15)).all()
+    return {"total": len(rows), "counts": dict(counts), "mrr_cents": sum(x["mrr_cents"] for x in rows), "revenue_month_cents": sum(p.amount_cents for p in pays if p.created_at >= m0), "revenue_total_cents": sum(p.amount_cents for p in pays),
+            "expiring": [x for x in rows if x["effective"] in ("trial", "active") and x["days_left"] is not None and 0 <= x["days_left"] <= 7], "overdue": [x for x in rows if x["effective"] in ("past_due", "expired")],
+            "requests": [{"at": q_.at.isoformat(), "restaurant_id": q_.restaurant_id, **json.loads(q_.detail or "{}")} for q_ in reqs]}
+def pay_rows(db, month):
+    q_ = select(SubPayment).order_by(SubPayment.id.desc())
+    if re.fullmatch(r"\d{4}-\d{2}", month or ""): y, m = int(month[:4]), int(month[5:]); q_ = q_.where(SubPayment.created_at >= datetime(y, m, 1), SubPayment.created_at < (datetime(y + (m == 12), m % 12 + 1, 1)))
+    names = {r.id: r.name for r in db.exec(select(Restaurant)).all()}
+    return [{"id": p.id, "at": p.created_at.isoformat(), "restaurant_id": p.restaurant_id, "restaurant": names.get(p.restaurant_id, "?"), "amount_cents": p.amount_cents, "method": p.method, "plan": p.plan_code, "months": p.months, "reference": p.reference, "note": p.note} for p in db.exec(q_).all()]
+@app.get("/api/platform/payments", dependencies=[Depends(platform_auth)])
+def plat_payments(month: str = "", db=Depends(get_db)): return pay_rows(db, month)
+@app.get("/api/platform/payments.csv", dependencies=[Depends(platform_auth)])
+def plat_payments_csv(month: str = "", db=Depends(get_db)):
+    buf = io.StringIO(); w = csv.writer(buf, delimiter=";"); w.writerow(["Fecha", "Restaurante", "Importe EUR", "Metodo", "Plan", "Meses", "Referencia", "Nota"])
+    for p in pay_rows(db, month): w.writerow([p["at"][:16], p["restaurant"], f"{p['amount_cents'] / 100:.2f}".replace(".", ","), p["method"], p["plan"], p["months"], p["reference"], p["note"]])
+    return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="pagos-{month or "todos"}.csv"'})
+@app.get("/api/platform/log", dependencies=[Depends(platform_auth)])
+def plat_log(limit_: int = 200, db=Depends(get_db)):
+    return [{"at": x.at.isoformat(), "action": x.action, "restaurant_id": x.restaurant_id, "detail": x.detail} for x in db.exec(select(PlatformLog).order_by(PlatformLog.id.desc()).limit(min(max(limit_, 1), 500))).all()]
+@app.get("/api/platform/plans", dependencies=[Depends(platform_auth)])
+def plat_plans(db=Depends(get_db)):
+    used = collections.Counter(r.plan for r in db.exec(select(Restaurant)).all())
+    return [{**plan_dict(p, True), "restaurants": used.get(p.code, 0)} for p in db.exec(select(Plan).order_by(Plan.sort, Plan.id)).all()]
+@app.post("/api/platform/plans", status_code=201, dependencies=[Depends(platform_auth)])
+def plat_plan_add(b: PlanIn, db=Depends(get_db)):
+    if billing.plan_of(db, b.code): raise HTTPException(409, "Ya existe ese plan")
+    d = b.model_dump(); f = d.pop("features"); d["active"], d["public"] = int(d["active"]), int(d["public"]); db.add(Plan(features_json=json.dumps({k: bool(f.get(k, True)) for k in billing.FEATURES}), **d)); db.commit(); billing.log(db, "plan_add", None, b.code); return {"ok": True}
+@app.patch("/api/platform/plans/{code}", dependencies=[Depends(platform_auth)])
+def plat_plan_edit(code: str, b: PlanIn, apply: int = 0, db=Depends(get_db)):
+    p = billing.plan_of(db, code)
+    if not p: raise HTTPException(404)
+    d = b.model_dump(); d.pop("code"); f = d.pop("features"); d["active"], d["public"] = int(d["active"]), int(d["public"])
+    for k, v in d.items(): setattr(p, k, v)
+    p.features_json = json.dumps({k: bool(f.get(k, True)) for k in billing.FEATURES}); db.add(p); db.commit()
+    if apply:
+        for r in db.exec(select(Restaurant).where(Restaurant.plan == code)).all(): billing.apply_plan(r, p); db.add(r)
+        db.commit()
+    billing.log(db, "plan_edit", None, f"{code} apply={apply}"); return {"ok": True}
+@app.delete("/api/platform/plans/{code}", dependencies=[Depends(platform_auth)])
+def plat_plan_del(code: str, db=Depends(get_db)):
+    p = billing.plan_of(db, code)
+    if not p: raise HTTPException(404)
+    if db.exec(select(Restaurant).where(Restaurant.plan == code)).first(): raise HTTPException(409, "Hay restaurantes en este plan: desactivalo en su lugar")
+    db.delete(p); db.commit(); billing.log(db, "plan_delete", None, code); return {"ok": True}
+@app.get("/api/platform/settings", dependencies=[Depends(platform_auth)])
+def plat_settings(): return {"stripe": billing.stripe_on(), "stripe_webhook": bool(os.getenv("STRIPE_WEBHOOK_SECRET")), "smtp": bool(os.getenv("SMTP_HOST")), "totp": bool(os.getenv("PLATFORM_TOTP_SECRET")), "grace_days": billing.GRACE_DAYS, "public_url": os.getenv("PUBLIC_URL", ""), "instructions": bool(os.getenv("PAYMENT_INSTRUCTIONS")), "reminders": os.getenv("BILLING_AUTO", "1") == "1"}
+@app.post("/api/platform/reminders/run", dependencies=[Depends(platform_auth)])
+def plat_reminders(db=Depends(get_db)): return {"sent": billing.run_reminders(db, send_mail), "smtp": bool(os.getenv("SMTP_HOST"))}
 @app.get("/platform")
 def page_platform(): return FileResponse(ROOT / "static/platform.html")
 

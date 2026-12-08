@@ -13,6 +13,10 @@ class Restaurant(SQLModel, table=True):
     vat_pct: int = Field(default=10, sa_column_kwargs={"server_default": "10"})
     plan: str = Field(default="basic", sa_column_kwargs={"server_default": "basic"}); status: str = Field(default="active", sa_column_kwargs={"server_default": "active"}); valid_until: Optional[NaiveDatetime] = None
     max_staff: int = Field(default=10, sa_column_kwargs={"server_default": "10"})
+    weekly_menu: int = Field(default=0, sa_column_kwargs={"server_default": "0"})  # menu semanal opcional
+    billing_cycle: str = Field(default="month", sa_column_kwargs={"server_default": "month"}); cancel_at_period_end: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    stripe_customer_id: str = Field(default="", sa_column_kwargs={"server_default": ""}); stripe_subscription_id: str = Field(default="", sa_column_kwargs={"server_default": ""}); billing_email: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    notes: str = Field(default="", sa_column_kwargs={"server_default": ""}); discount_pct: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); reminder_key: str = Field(default="", sa_column_kwargs={"server_default": ""}); created_at: Optional[NaiveDatetime] = None
 class User(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
@@ -89,3 +93,24 @@ class Invoice(SQLModel, table=True):
     issuer_nif: str; issuer_name: str; issuer_address: str
     rectifies_id: Optional[int] = None; reason: str = ""
     lines_json: str = "[]"; prev_hash: str = ""; hash: str = Field(default="", index=True)
+class Plan(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    code: str = Field(index=True, unique=True); name: str; description: str = ""
+    price_month_cents: int = 0; price_year_cents: int = 0; trial_days: int = 0
+    max_tables: int = 20; max_staff: int = 5; features_json: str = "{}"; active: int = 1; public: int = 1; sort: int = 0
+    pay_link_month: str = ""; pay_link_year: str = ""
+class SubPayment(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
+    amount_cents: int = 0; currency: str = "EUR"; method: str = "bank"; plan_code: str = ""; months: int = 0
+    reference: str = Field(default="", index=True); note: str = ""; created_at: NaiveDatetime = Field(default_factory=now); period_end: Optional[NaiveDatetime] = None
+class PlatformLog(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    at: NaiveDatetime = Field(default_factory=now); action: str = Field(index=True); restaurant_id: Optional[int] = None; detail: str = ""
+class WeeklyMenuItem(SQLModel, table=True):
+    __tablename__ = "weeklymenuitem"
+    __table_args__ = (UniqueConstraint("restaurant_id", "weekday", "item_id"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
+    weekday: int  # 0 = lunes ... 6 = domingo
+    item_id: int = Field(foreign_key="item.id"); sort: int = 0

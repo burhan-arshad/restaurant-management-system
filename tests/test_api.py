@@ -1,5 +1,5 @@
 import os, tempfile
-os.environ["BACKUP_DIR"] = tempfile.mkdtemp(); os.environ["BACKUP_AUTO"] = "0"
+os.environ["BACKUP_DIR"] = tempfile.mkdtemp(); os.environ["BACKUP_AUTO"] = "0"; os.environ["BILLING_AUTO"] = "0"
 os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/t.db"
 from fastapi.testclient import TestClient
 from app.main import app
@@ -182,3 +182,99 @@ def test_legal_2fa_roles_subscription_modify_backup(monkeypatch):
         run = c.post(f"{P}/owner/backups/run", headers=w).json()["files"]; assert len(run) == 1 and [x["name"] for x in c.get(f"{P}/owner/backups", headers=w).json()] == run
         assert c.get(f"{P}/owner/backups/{run[0]}", headers=w).status_code == 200 and c.get(f"{P}/owner/backups/../x", headers=w).status_code in (404, 422) and c.get(f"{P}/owner/backups/otro-20260101-0000.json.gz", headers=w).status_code == 404
         bk.run_backup(); snap = next(bk.bdir().glob("db-*.sqlite")); assert sqlite3.connect(snap).execute("select count(*) from invoice").fetchone()[0] >= 3
+
+def test_subscription_system(monkeypatch):
+    import hmac, hashlib, time as tm, json as js
+    from datetime import date, timedelta
+    import app.main as mm
+    from app import billing, twofa
+    mm.HITS.clear(); KEY = "k" * 24; monkeypatch.setenv("PLATFORM_KEY", KEY); H = {"X-Platform-Key": KEY}
+    with TestClient(app) as c:
+        codes = [p["code"] for p in c.get("/api/plans").json()]; assert "basic" in codes and "pro" in codes and "demo" not in codes
+        su = c.post("/api/signup", json={"restaurant_name": "Bar Sub", "email": "sub@t.es", "password": "secreto123", "tables": 50}).json(); slug = su["slug"]; P = f"/api/r/{slug}"; w = {"Authorization": "Bearer " + su["token"]}
+        s = c.get(f"{P}/owner/subscription", headers=w).json(); assert s["plan"] == "trial" and s["effective"] == "trial" and 29 <= s["days_left"] <= 30 and s["tables_used"] == 20 == s["max_tables"]  # recortado al limite del plan
+        rid = next(x["id"] for x in c.get("/api/platform/restaurants", headers=H).json() if x["slug"] == slug); assert c.get("/api/platform/dashboard", headers=H).json()["counts"].get("trial", 0) >= 1
+        cat = c.post(f"{P}/owner/categories", json={"name": "Cat"}, headers=w).json()["id"]; item = c.post(f"{P}/owner/items", json={"category_id": cat, "name": "Plato", "price_cents": 500}, headers=w).json()["id"]
+        order = lambda: c.post(f"{P}/orders", json={"customer_name": "Z", "channel": "takeaway", "lines": [{"item_id": item, "qty": 1}]})
+        # ---- plan Basic: limites y funciones
+        assert c.patch(f"/api/platform/restaurants/{rid}", json={"plan": "basic"}, headers=H).status_code == 200 and c.patch(f"/api/platform/restaurants/{rid}", json={"plan": "nada"}, headers=H).status_code == 422
+        s = c.get(f"{P}/owner/subscription", headers=w).json(); assert s["max_tables"] == 15 and s["features"]["team_roles"] is False and s["features"]["invoices"] is True
+        assert c.post(f"{P}/owner/staff", json={"username": "cajax", "password": "clave123", "role": "cashier"}, headers=w).status_code == 402 and c.post(f"{P}/owner/staff", json={"username": "kitx", "password": "clave123", "role": "kitchen"}, headers=w).status_code == 201
+        assert c.post(f"{P}/alerts", json={"table_no": "1"}).status_code == 402 and c.put(f"{P}/owner/tables", json={"count": 16}, headers=w).status_code == 422
+        # ---- pago manual: extiende desde el vencimiento y activa
+        old = js.loads(js.dumps(s))["valid_until"]; pay = c.post(f"/api/platform/restaurants/{rid}/payments", json={"amount_cents": 1900, "method": "bank", "months": 1, "reference": "TR-1"}, headers=H); assert pay.status_code == 201
+        s2 = c.get(f"{P}/owner/subscription", headers=w).json(); assert s2["status"] == "active" and s2["payments"][0]["amount_cents"] == 1900 and s2["valid_until"] > old
+        d = c.get("/api/platform/dashboard", headers=H).json(); assert d["revenue_month_cents"] >= 1900 and d["mrr_cents"] >= 1900
+        assert any(p["reference"] == "TR-1" for p in c.get("/api/platform/payments", headers=H).json()) and c.get("/api/platform/payments.csv", headers=H).text.startswith("\ufeffFecha;Restaurante")
+        assert c.post(f"/api/platform/restaurants/{rid}/extend", json={"days": 10, "reason": "regalo"}, headers=H).status_code == 200
+        # ---- estados efectivos: vigente -> mora (3 dias) -> vencido
+        setv = lambda d: c.patch(f"/api/platform/restaurants/{rid}", json={"valid_until": d}, headers=H); eff = lambda: next(x["effective"] for x in c.get("/api/platform/restaurants", headers=H).json() if x["id"] == rid)
+        setv((date.today() - timedelta(days=1)).isoformat()); assert eff() == "past_due" and order().status_code == 201 and c.get(f"{P}/menu").json()["restaurant"]["open"] is True
+        setv((date.today() - timedelta(days=10)).isoformat()); assert eff() == "expired" and order().status_code == 402 and c.get(f"{P}/menu").json()["restaurant"]["open"] is False
+        setv(""); assert eff() == "active"
+        # ---- recordatorios (una sola vez por fecha)
+        setv((date.today() + timedelta(days=3)).isoformat()); sent = []; monkeypatch.setattr(mm, "send_mail", lambda *a: sent.append(a))
+        assert c.post("/api/platform/reminders/run", headers=H).json()["sent"] >= 1 and any(a[0] == "sub@t.es" for a in sent) and c.post("/api/platform/reminders/run", headers=H).json()["sent"] == 0
+        # ---- pago manual por el dueno: instrucciones y solicitud registrada
+        monkeypatch.setenv("PAYMENT_INSTRUCTIONS", "IBAN ES00 0000"); ck = c.post(f"{P}/owner/subscription/checkout", json={"plan": "pro", "cycle": "year"}, headers=w).json()
+        assert ck["mode"] == "manual" and ck["amount_cents"] == 39000 and "IBAN" in ck["instructions"] and c.get("/api/platform/dashboard", headers=H).json()["requests"][0]["plan"] == "pro"
+        assert c.post(f"{P}/owner/subscription/checkout", json={"plan": "trial"}, headers=w).status_code == 422
+        # ---- Stripe: checkout, firma del webhook, idempotencia, alta/baja
+        monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_x"); monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_x"); monkeypatch.setattr(billing, "stripe_post", lambda path, data: {"url": "https://stripe.test/co"})
+        assert c.post(f"{P}/owner/subscription/checkout", json={"plan": "pro", "cycle": "year"}, headers=w).json() == {"mode": "stripe", "url": "https://stripe.test/co"}
+        def hook(ev, secret="whsec_x"):
+            body = js.dumps(ev).encode(); t = str(int(tm.time())); sig = hmac.new(secret.encode(), t.encode() + b"." + body, hashlib.sha256).hexdigest()
+            return c.post("/api/stripe/webhook", content=body, headers={"stripe-signature": f"t={t},v1={sig}", "content-type": "application/json"})
+        assert hook({"id": "e0", "type": "x", "data": {"object": {}}}, "otra").status_code == 400
+        assert hook({"id": "evt_1", "type": "checkout.session.completed", "data": {"object": {"client_reference_id": str(rid), "customer": "cus_1", "subscription": "sub_1", "metadata": {"restaurant_id": str(rid), "plan": "pro", "cycle": "year"}}}}).json()["result"] == "linked"
+        assert c.get(f"{P}/owner/subscription", headers=w).json()["plan"] == "pro" and c.get(f"{P}/owner/subscription", headers=w).json()["max_tables"] == 40 and c.get(f"{P}/owner/subscription", headers=w).json()["can_portal"]
+        inv = {"id": "evt_2", "type": "invoice.paid", "data": {"object": {"id": "in_1", "subscription": "sub_1", "customer": "cus_1", "amount_paid": 39000, "lines": {"data": [{"price": {"recurring": {"interval": "year"}}}]}, "subscription_details": {"metadata": {"restaurant_id": str(rid), "plan": "pro"}}}}}
+        v0 = c.get(f"{P}/owner/subscription", headers=w).json()["valid_until"]; assert hook(inv).json()["result"] == "paid"; v1 = c.get(f"{P}/owner/subscription", headers=w).json()["valid_until"]; assert v1[:4] > v0[:4] or v1[:7] != v0[:7]
+        assert hook(inv).json()["result"] == "duplicate" and hook({**inv, "id": "evt_3"}).json()["result"] == "ignored" and c.get(f"{P}/owner/subscription", headers=w).json()["payments"][0]["method"] == "stripe"
+        assert c.post(f"{P}/owner/subscription/portal", headers=w).json()["url"] == "https://stripe.test/co" and c.post(f"{P}/owner/subscription/cancel", headers=w).status_code == 200 and c.get(f"{P}/owner/subscription", headers=w).json()["cancel_at_period_end"]
+        assert hook({"id": "evt_4", "type": "customer.subscription.deleted", "data": {"object": {"id": "sub_1", "customer": "cus_1", "metadata": {}}}}).json()["result"] == "cancelled" and c.get(f"{P}/menu").json()["restaurant"]["open"] is False
+        # ---- planes: crear, aplicar limites, bloquear borrado, funciones apagadas
+        monkeypatch.delenv("STRIPE_SECRET_KEY"); assert c.post("/api/platform/plans", json={"code": "mini", "name": "Mini", "price_month_cents": 900, "max_tables": 3, "max_staff": 1, "features": {}}, headers=H).status_code == 201
+        assert c.post("/api/platform/plans", json={"code": "mini", "name": "Dup"}, headers=H).status_code == 409 and c.patch(f"/api/platform/restaurants/{rid}", json={"plan": "mini", "status": "active"}, headers=H).status_code == 200
+        pm = next(p for p in c.get("/api/platform/plans", headers=H).json() if p["code"] == "mini"); assert pm["restaurants"] == 1 and c.delete("/api/platform/plans/mini", headers=H).status_code == 409
+        assert c.patch("/api/platform/plans/mini?apply=1", json={"code": "mini", "name": "Mini", "max_tables": 7, "max_staff": 2, "features": {"invoices": False, "team_roles": False, "table_alerts": False, "cash_close": False}}, headers=H).status_code == 200 and c.get(f"{P}/owner/subscription", headers=w).json()["max_tables"] == 7
+        assert c.post(f"{P}/owner/day/open", json={}, headers=w).status_code == 402
+        c.put(f"{P}/owner/fiscal", json={"legal_name": "Bar Sub SL", "nif": "12345678Z", "address": "Calle Sol 1, Madrid"}, headers=w); oid = next(x["id"] for x in [] ) if False else None
+        # ---- impersonar y registro de auditoria
+        imp = c.post(f"/api/platform/restaurants/{rid}/impersonate", headers=H).json(); assert c.get(f"{P}/owner/subscription", headers={"Authorization": "Bearer " + imp["token"]}).status_code == 200 and imp["url"].endswith("#imp=" + imp["token"])
+        assert any(x["action"] == "impersonate" for x in c.get("/api/platform/log", headers=H).json()) and c.get(f"/api/platform/restaurants/{rid}/export", headers=H).content[:2] == b"\x1f\x8b"
+        # ---- consola protegida con TOTP
+        sec = twofa.new_secret(); monkeypatch.setenv("PLATFORM_TOTP_SECRET", sec); step = [0]; real = tm.time
+        assert c.get("/api/platform/restaurants", headers=H).status_code == 401 and c.post("/api/platform/login", json={"key": KEY, "code": "000000"}).status_code == 401
+        tk = c.post("/api/platform/login", json={"key": KEY, "code": twofa.totp_at(sec, int(real() // 30))}).json()["token"]; assert c.get("/api/platform/restaurants", headers={"Authorization": "Bearer " + tk}).status_code == 200
+        assert c.post("/api/platform/login", json={"key": "x" * 24, "code": "000000"}).status_code == 401 and c.get("/api/platform/settings", headers={"Authorization": "Bearer " + tk}).json()["totp"] is True
+
+def test_weekly_menu(monkeypatch):
+    import gzip, json as js
+    from datetime import datetime
+    import app.main as mm
+    from app import fiscal, backup as bk
+    from app.db import engine
+    from sqlmodel import Session
+    mm.HITS.clear(); KEY = "w" * 24; monkeypatch.setenv("PLATFORM_KEY", KEY); H = {"X-Platform-Key": KEY}
+    with TestClient(app) as c:
+        w = tok(c, "owner", "admin123"); m0 = c.get(f"{S}/menu").json(); its = {i["name"]: i["id"] for g in m0["categories"] for i in g["items"]}; a, b = its["Lahmacun"], its["Hamburguesa de pollo"]
+        assert m0["weekly"] == {"enabled": False}  # opcional: apagado por defecto
+        g = c.get(f"{S}/owner/weekly", headers=w).json(); assert g["enabled"] is False and g["available"] and g["days"] == [[] for _ in range(7)]
+        today = datetime.now(fiscal.MAD).weekday(); days = [[] for _ in range(7)]; days[today] = [a, b]; days[(today + 1) % 7] = [b]
+        assert c.put(f"{S}/owner/weekly", json={"enabled": True, "days": days}, headers=w).status_code == 200
+        m1 = c.get(f"{S}/menu").json(); wk = m1["weekly"]; assert wk["enabled"] and wk["today"] == today and wk["days"][today] == [a, b] and wk["days"][(today + 1) % 7] == [b]
+        assert sum(len(g["items"]) for g in m1["categories"]) == sum(len(g["items"]) for g in m0["categories"])  # la carta completa sigue entera
+        bad = [[] for _ in range(7)]; bad[0] = [999999]; assert c.put(f"{S}/owner/weekly", json={"enabled": True, "days": bad}, headers=w).status_code == 422 and c.put(f"{S}/owner/weekly", json={"enabled": True, "days": days[:6]}, headers=w).status_code == 422
+        assert c.put(f"{S}/owner/weekly", json={"enabled": True, "days": days}, headers={"Authorization": "Bearer " + tok(c, "cocina", "cocina123")["Authorization"][7:]}).status_code == 403
+        data = js.loads(gzip.decompress(c.get(f"{S}/owner/backup", headers=w).content)); assert len(data["tables"]["weeklymenuitem"]) == 3
+        with Session(engine) as db: newr = bk.import_restaurant(db, data)
+        w2 = {"Authorization": "Bearer " + c.post(f"/api/r/{newr.slug}/login", json={"username": "owner", "password": "admin123"}).json()["token"]}; mr = c.get(f"/api/r/{newr.slug}/menu").json(); rid = {i["id"] for g in mr["categories"] for i in g["items"]}
+        assert mr["weekly"]["enabled"] and set(mr["weekly"]["days"][today]) <= rid and mr["weekly"]["days"][today] and not set(mr["weekly"]["days"][today]) & {a, b}  # ids remapeados al restaurante restaurado
+        assert c.put(f"{S}/owner/weekly", json={"enabled": False, "days": days}, headers=w).status_code == 200 and c.get(f"{S}/menu").json()["weekly"] == {"enabled": False} and c.get(f"{S}/owner/weekly", headers=w).json()["days"][today] == [a, b]  # apagarlo no borra los datos
+        # ---- es una funcion del plan: Basic no la incluye
+        su = c.post("/api/signup", json={"restaurant_name": "Bar Semanal", "email": "wk@t.es", "password": "secreto123", "tables": 2}).json(); P = f"/api/r/{su['slug']}"; sw = {"Authorization": "Bearer " + su["token"]}
+        cat = c.post(f"{P}/owner/categories", json={"name": "C"}, headers=sw).json()["id"]; it = c.post(f"{P}/owner/items", json={"category_id": cat, "name": "Plato", "price_cents": 400}, headers=sw).json()["id"]; d2 = [[] for _ in range(7)]; d2[today] = [it]
+        assert c.put(f"{P}/owner/weekly", json={"enabled": True, "days": d2}, headers=sw).status_code == 200 and c.get(f"{P}/menu").json()["weekly"]["days"][today] == [it]
+        rid2 = next(x["id"] for x in c.get("/api/platform/restaurants", headers=H).json() if x["slug"] == su["slug"]); assert c.patch(f"/api/platform/restaurants/{rid2}", json={"plan": "basic"}, headers=H).status_code == 200
+        assert c.get(f"{P}/menu").json()["weekly"] == {"enabled": False} and c.put(f"{P}/owner/weekly", json={"enabled": True, "days": d2}, headers=sw).status_code == 402 and c.get(f"{P}/owner/weekly", headers=sw).json()["available"] is False

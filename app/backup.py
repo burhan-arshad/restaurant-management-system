@@ -4,8 +4,8 @@ from datetime import datetime
 from pathlib import Path
 from sqlmodel import Session, select
 from .db import DB, engine
-from .models import Restaurant, User, Category, Item, OptionGroup, Option, DiningTable, Order, OrderLine, BusinessDay, Expense, TableAlert, Invoice
-ORDER = [Restaurant, User, Category, Item, OptionGroup, Option, DiningTable, Order, OrderLine, BusinessDay, Expense, TableAlert, Invoice]
+from .models import Restaurant, User, Category, Item, OptionGroup, Option, DiningTable, Order, OrderLine, BusinessDay, Expense, TableAlert, Invoice, WeeklyMenuItem
+ORDER = [Restaurant, User, Category, Item, OptionGroup, Option, DiningTable, Order, OrderLine, BusinessDay, Expense, TableAlert, Invoice, WeeklyMenuItem]
 REMAP = {"restaurant_id": Restaurant, "category_id": Category, "group_id": OptionGroup, "order_id": Order, "item_id": Item, "rectifies_id": Invoice}
 def bdir():
     p = Path(os.getenv("BACKUP_DIR", "backups")); p.mkdir(parents=True, exist_ok=True); return p
@@ -28,6 +28,7 @@ def import_restaurant(db, data, slug=None):
             for f, T in REMAP.items():
                 if f in row and row[f] is not None: row[f] = maps[T].get(row[f], row[f])
             if M is Restaurant:
+                row["stripe_customer_id"] = ""; row["stripe_subscription_id"] = ""  # no duplicar el vinculo de cobro
                 base = slug or row["slug"]; s, n = base, 1
                 while db.exec(select(Restaurant).where(Restaurant.slug == s)).first(): n += 1; s = f"{base}-restored" if n == 2 else f"{base}-restored{n - 1}"
                 row["slug"] = s
