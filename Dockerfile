@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
     && echo "Types: deb" > /etc/apt/sources.list.d/pgdg.sources \
     && echo "URIs: https://apt.postgresql.org/pub/repos/apt" >> /etc/apt/sources.list.d/pgdg.sources \
-    && echo "Suites: bookworm-pgdg" >> /etc/apt/sources.list.d/pgdg.sources \
+    && echo "Suites: trixie-pgdg" >> /etc/apt/sources.list.d/pgdg.sources \
     && echo "Components: main" >> /etc/apt/sources.list.d/pgdg.sources \
     && echo "Signed-By: /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc" >> /etc/apt/sources.list.d/pgdg.sources \
     && apt-get update \
