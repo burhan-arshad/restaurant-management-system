@@ -17,11 +17,14 @@ class Restaurant(SQLModel, table=True):
     billing_cycle: str = Field(default="month", sa_column_kwargs={"server_default": "month"}); cancel_at_period_end: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     stripe_customer_id: str = Field(default="", sa_column_kwargs={"server_default": ""}); stripe_subscription_id: str = Field(default="", sa_column_kwargs={"server_default": ""}); billing_email: str = Field(default="", sa_column_kwargs={"server_default": ""})
     notes: str = Field(default="", sa_column_kwargs={"server_default": ""}); discount_pct: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); reminder_key: str = Field(default="", sa_column_kwargs={"server_default": ""}); created_at: Optional[NaiveDatetime] = None
+    contact_name: str = Field(default="", sa_column_kwargs={"server_default": ""}); phone: str = Field(default="", sa_column_kwargs={"server_default": ""}); city: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    agent_id: Optional[int] = None; approved_at: Optional[NaiveDatetime] = None
 class User(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
     username: str; password_hash: str; role: str  # owner | cashier | waiter | kitchen
     totp_secret: str = Field(default="", sa_column_kwargs={"server_default": ""}); totp_enabled: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); totp_last_step: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); recovery_hashes: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    last_login: Optional[NaiveDatetime] = None
 class Category(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
@@ -104,6 +107,19 @@ class SubPayment(SQLModel, table=True):
     restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
     amount_cents: int = 0; currency: str = "EUR"; method: str = "bank"; plan_code: str = ""; months: int = 0
     reference: str = Field(default="", index=True); note: str = ""; created_at: NaiveDatetime = Field(default_factory=now); period_end: Optional[NaiveDatetime] = None
+    agent_id: Optional[int] = None; commission_cents: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); commission_paid_at: Optional[NaiveDatetime] = None
+class PlatformAccount(SQLModel, table=True):  # dueno del software (admin) y agentes comerciales
+    id: Optional[int] = Field(default=None, primary_key=True)
+    email: str = Field(index=True, unique=True); name: str = ""; phone: str = ""; password_hash: str = ""; role: str = "agent"
+    active: int = 1; commission_pct: int = 0; code: str = ""; must_change_password: int = 0
+    totp_secret: str = ""; totp_enabled: int = 0; totp_last_step: int = 0; recovery_hashes: str = ""
+    created_at: Optional[NaiveDatetime] = Field(default_factory=now); last_login: Optional[NaiveDatetime] = None
+class PaymentProof(SQLModel, table=True):  # comprobante de un pago fuera de linea
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
+    uploaded_by: str = ""; uploader_role: str = ""; amount_cents: int = 0; method: str = "bank"; months: int = 1; reference: str = ""; note: str = ""
+    file: str = ""; file_name: str = ""; content_type: str = ""; size: int = 0; status: str = "pending"
+    created_at: Optional[NaiveDatetime] = Field(default_factory=now); reviewed_at: Optional[NaiveDatetime] = None; review_note: str = ""; payment_id: Optional[int] = None
 class PlatformLog(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     at: NaiveDatetime = Field(default_factory=now); action: str = Field(index=True); restaurant_id: Optional[int] = None; detail: str = ""

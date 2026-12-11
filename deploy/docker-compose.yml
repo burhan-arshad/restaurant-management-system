@@ -1,0 +1,42 @@
+name: starops
+services:
+  db:
+    image: postgres:15-bookworm
+    restart: always
+    environment:
+      POSTGRES_USER: starops
+      POSTGRES_DB: starops
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?define DB_PASSWORD en deploy/.env}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U starops]
+      interval: 5s
+      retries: 20
+  app:
+    build: { context: .., dockerfile: deploy/Dockerfile }
+    restart: always
+    depends_on:
+      db: { condition: service_healthy }
+    env_file: .env
+    environment:
+      ENV: production
+      TRUST_PROXY: "1"
+      PUBLIC_URL: https://${DOMAIN:?define DOMAIN en deploy/.env}
+      DATABASE_URL: postgresql://starops:${DB_PASSWORD}@db:5432/starops
+      DATA_DIR: /data/userdata
+      BACKUP_DIR: /data/backups
+    volumes: [appdata:/data]
+  web:
+    image: caddy:2
+    restart: always
+    depends_on: [app]
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+volumes:
+  pgdata:
+  appdata:
+  caddydata:

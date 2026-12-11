@@ -1,9 +1,29 @@
 import os, tempfile
-os.environ["BACKUP_DIR"] = tempfile.mkdtemp(); os.environ["BACKUP_AUTO"] = "0"; os.environ["BILLING_AUTO"] = "0"
-os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/t.db"
+os.environ["DATA_DIR"] = tempfile.mkdtemp(); os.environ["BACKUP_DIR"] = tempfile.mkdtemp(); os.environ["BACKUP_AUTO"] = "0"; os.environ["BILLING_AUTO"] = "0"
+os.environ["DATABASE_URL"] = os.getenv("TEST_DATABASE_URL") or f"sqlite:///{tempfile.mkdtemp()}/t.db"  # PostgreSQL: una base vacia
 from fastapi.testclient import TestClient
 from app.main import app
 S = "/api/r/star-kebab"
+ADMIN, ADMIN_PW = "burhanarshad707@gmail.com", "clave-admin-de-pruebas"
+def admin_headers(c):
+    """Fija una contrasena conocida para el admin (solo en la base de datos de pruebas) y entra."""
+    from sqlmodel import Session, select
+    from app.db import engine
+    from app.models import PlatformAccount
+    from app.security import hp, HITS
+    HITS.clear(); cred = {"email": ADMIN, "password": ADMIN_PW}
+    r = c.post("/api/platform/login", json=cred)
+    if r.status_code == 200 and not r.json()["must_change"]: return {"Authorization": "Bearer " + r.json()["token"]}
+    with Session(engine) as db:
+        a = db.exec(select(PlatformAccount).where(PlatformAccount.email == ADMIN)).one(); a.password_hash = hp(ADMIN_PW); a.must_change_password = 0; a.totp_enabled = 0; a.totp_secret = ""; db.add(a); db.commit()
+    return {"Authorization": "Bearer " + c.post("/api/platform/login", json={"email": ADMIN, "password": ADMIN_PW}).json()["token"]}
+def approve(c, slug):
+    H = admin_headers(c); rid = next(x["id"] for x in c.get("/api/platform/restaurants", headers=H).json() if x["slug"] == slug)
+    assert c.post(f"/api/platform/restaurants/{rid}/approve", json={}, headers=H).status_code == 200
+def signup(c, name, email, tables=10, password="secreto123"):
+    r = c.post("/api/signup", json={"restaurant_name": name, "email": email, "password": password, "tables": tables}); assert r.status_code == 201, r.text
+    slug = r.json()["slug"]; approve(c, slug)
+    return {"slug": slug, "token": c.post(f"/api/r/{slug}/login", json={"username": email, "password": password}).json()["token"]}
 def tok(c, u, p): return {"Authorization": "Bearer " + c.post(f"{S}/login", json={"username": u, "password": p}).json()["token"]}
 def pick(it): return [g["options"][0]["id"] for g in it["groups"] if g["required"]]
 def test_flow():
@@ -51,7 +71,7 @@ def test_new_features():
     import app.main as mm; mm.HITS.clear()
     with TestClient(app) as c:
         su = c.post("/api/signup", json={"restaurant_name": "Café Ñandú", "email": "a@b.es", "password": "secreto123", "tables": 3}); assert su.status_code == 201
-        slug = su.json()["slug"]; assert slug == "cafe-nandu" and c.get(f"/api/r/{slug}/tables").json()["tables"] == [1, 2, 3]
+        slug = su.json()["slug"]; assert "token" not in su.json() and su.json()["status"] == "pending"; approve(c, slug); assert slug == "cafe-nandu" and c.get(f"/api/r/{slug}/tables").json()["tables"] == [1, 2, 3]
         assert c.post("/api/signup", json={"restaurant_name": "Otro", "email": "A@b.es", "password": "secreto123"}).status_code == 409
         assert c.post("/api/signup", json={"restaurant_name": "Cafe Nandu", "email": "z@b.es", "password": "secreto123"}).json()["slug"] == "cafe-nandu-2"
         w = {"Authorization": "Bearer " + c.post(f"/api/r/{slug}/login", json={"username": "a@b.es", "password": "secreto123"}).json()["token"]}; P = f"/api/r/{slug}"
@@ -166,8 +186,8 @@ def test_legal_2fa_roles_subscription_modify_backup(monkeypatch):
         assert c.put(f"{P}/staff/orders/{oid}/items", json={"lines": [{"item_id": L1, "qty": 1}]}, headers=kk).status_code == 403
         c.patch(f"{P}/owner/orders/{oid}", json={"paid": True}, headers=w); assert c.put(f"{P}/staff/orders/{oid}/items", json={"lines": [{"item_id": L1, "qty": 1}]}, headers=w).status_code == 409
         # ---- suscripcion / consola de plataforma
-        assert c.get("/api/platform/restaurants").status_code == 404; monkeypatch.setenv("PLATFORM_KEY", "clave-plataforma"); H = {"X-Platform-Key": "clave-plataforma"}
-        assert c.get("/api/platform/restaurants", headers={"X-Platform-Key": "mal"}).status_code == 401; rid = next(x["id"] for x in c.get("/api/platform/restaurants", headers=H).json() if x["slug"] == "star-kebab")
+        assert c.get("/api/platform/restaurants").status_code == 401; H = admin_headers(c)
+        assert c.get("/api/platform/restaurants", headers=w).status_code == 401; rid = next(x["id"] for x in c.get("/api/platform/restaurants", headers=H).json() if x["slug"] == "star-kebab")
         assert c.patch(f"/api/platform/restaurants/{rid}", json={"status": "suspended"}, headers=H).status_code == 200
         assert c.post(f"{P}/orders", json={"customer_name": "Z", "channel": "takeaway", "lines": [{"item_id": L1, "qty": 1}]}).status_code == 402 and c.get(f"{P}/menu").json()["restaurant"]["open"] is False
         assert c.post(f"{P}/login", json={"username": "cocina", "password": "cocina123"}).status_code == 403 and c.post(f"{P}/login", json={"username": "owner", "password": "admin123"}).status_code == 200 and c.get(f"{P}/owner/subscription", headers=w).json()["active"] is False
@@ -182,17 +202,18 @@ def test_legal_2fa_roles_subscription_modify_backup(monkeypatch):
         w2 = {"Authorization": "Bearer " + c.post(f"/api/r/{newr.slug}/login", json={"username": "owner", "password": "admin123"}).json()["token"]}; assert c.get(f"/api/r/{newr.slug}/owner/invoices/verify", headers=w2).json()["ok"]
         run = c.post(f"{P}/owner/backups/run", headers=w).json()["files"]; assert len(run) == 1 and [x["name"] for x in c.get(f"{P}/owner/backups", headers=w).json()] == run
         assert c.get(f"{P}/owner/backups/{run[0]}", headers=w).status_code == 200 and c.get(f"{P}/owner/backups/../x", headers=w).status_code in (404, 422) and c.get(f"{P}/owner/backups/otro-20260101-0000.json.gz", headers=w).status_code == 404
-        bk.run_backup(); snap = next(bk.bdir().glob("db-*.sqlite")); assert sqlite3.connect(snap).execute("select count(*) from invoice").fetchone()[0] >= 3
+        bk.run_backup(); snap = next(bk.bdir().glob("db-*")); assert snap.stat().st_size > 0 and (snap.suffix != ".sqlite" or sqlite3.connect(snap).execute("select count(*) from invoice").fetchone()[0] >= 3)
 
 def test_subscription_system(monkeypatch):
     import hmac, hashlib, time as tm, json as js
     from datetime import date, timedelta
     import app.main as mm
     from app import billing, twofa
-    mm.HITS.clear(); KEY = "k" * 24; monkeypatch.setenv("PLATFORM_KEY", KEY); H = {"X-Platform-Key": KEY}
+    mm.HITS.clear()
     with TestClient(app) as c:
+        H = admin_headers(c)
         codes = [p["code"] for p in c.get("/api/plans").json()]; assert "basic" in codes and "pro" in codes and "demo" not in codes
-        su = c.post("/api/signup", json={"restaurant_name": "Bar Sub", "email": "sub@t.es", "password": "secreto123", "tables": 50}).json(); slug = su["slug"]; P = f"/api/r/{slug}"; w = {"Authorization": "Bearer " + su["token"]}
+        su = signup(c, "Bar Sub", "sub@t.es", 50); slug = su["slug"]; P = f"/api/r/{slug}"; w = {"Authorization": "Bearer " + su["token"]}
         s = c.get(f"{P}/owner/subscription", headers=w).json(); assert s["plan"] == "trial" and s["effective"] == "trial" and 29 <= s["days_left"] <= 30 and s["tables_used"] == 20 == s["max_tables"]  # recortado al limite del plan
         rid = next(x["id"] for x in c.get("/api/platform/restaurants", headers=H).json() if x["slug"] == slug); assert c.get("/api/platform/dashboard", headers=H).json()["counts"].get("trial", 0) >= 1
         cat = c.post(f"{P}/owner/categories", json={"name": "Cat"}, headers=w).json()["id"]; item = c.post(f"{P}/owner/items", json={"category_id": cat, "name": "Plato", "price_cents": 500}, headers=w).json()["id"]
@@ -244,11 +265,12 @@ def test_subscription_system(monkeypatch):
         # ---- impersonar y registro de auditoria
         imp = c.post(f"/api/platform/restaurants/{rid}/impersonate", headers=H).json(); assert c.get(f"{P}/owner/subscription", headers={"Authorization": "Bearer " + imp["token"]}).status_code == 200 and imp["url"].endswith("#imp=" + imp["token"])
         assert any(x["action"] == "impersonate" for x in c.get("/api/platform/log", headers=H).json()) and c.get(f"/api/platform/restaurants/{rid}/export", headers=H).content[:2] == b"\x1f\x8b"
-        # ---- consola protegida con TOTP
-        sec = twofa.new_secret(); monkeypatch.setenv("PLATFORM_TOTP_SECRET", sec); step = [0]; real = tm.time
-        assert c.get("/api/platform/restaurants", headers=H).status_code == 401 and c.post("/api/platform/login", json={"key": KEY, "code": "000000"}).status_code == 401
-        tk = c.post("/api/platform/login", json={"key": KEY, "code": twofa.totp_at(sec, int(real() // 30))}).json()["token"]; assert c.get("/api/platform/restaurants", headers={"Authorization": "Bearer " + tk}).status_code == 200
-        assert c.post("/api/platform/login", json={"key": "x" * 24, "code": "000000"}).status_code == 401 and c.get("/api/platform/settings", headers={"Authorization": "Bearer " + tk}).json()["totp"] is True
+        # ---- consola protegida con TOTP (2FA de la cuenta de admin)
+        real = tm.time; hdr = admin_headers(c); sec = c.post("/api/account/2fa/setup", headers=hdr).json()["secret"]
+        assert c.post("/api/account/2fa/enable", json={"code": twofa.totp_at(sec, int(real() // 30))}, headers=hdr).status_code == 200
+        lg = lambda **x: c.post("/api/platform/login", json={"email": ADMIN, "password": ADMIN_PW, **x})
+        assert lg().json()["detail"] == "2fa_required" and lg(code="000000").json()["detail"] == "2fa_invalid"
+        shift = int(real() // 30) + 1; assert lg(code=twofa.totp_at(sec, shift)).status_code == 200
 
 def test_weekly_menu(monkeypatch):
     import gzip, json as js
@@ -257,7 +279,7 @@ def test_weekly_menu(monkeypatch):
     from app import fiscal, backup as bk
     from app.db import engine
     from sqlmodel import Session
-    mm.HITS.clear(); KEY = "w" * 24; monkeypatch.setenv("PLATFORM_KEY", KEY); H = {"X-Platform-Key": KEY}
+    mm.HITS.clear()
     with TestClient(app) as c:
         w = tok(c, "owner", "admin123"); m0 = c.get(f"{S}/menu").json(); its = {i["name"]: i["id"] for g in m0["categories"] for i in g["items"]}; a, b = its["Lahmacun"], its["Hamburguesa de pollo"]
         assert m0["weekly"] == {"enabled": False}  # opcional: apagado por defecto
@@ -274,7 +296,7 @@ def test_weekly_menu(monkeypatch):
         assert mr["weekly"]["enabled"] and set(mr["weekly"]["days"][today]) <= rid and mr["weekly"]["days"][today] and not set(mr["weekly"]["days"][today]) & {a, b}  # ids remapeados al restaurante restaurado
         assert c.put(f"{S}/owner/weekly", json={"enabled": False, "days": days}, headers=w).status_code == 200 and c.get(f"{S}/menu").json()["weekly"] == {"enabled": False} and c.get(f"{S}/owner/weekly", headers=w).json()["days"][today] == [a, b]  # apagarlo no borra los datos
         # ---- es una funcion del plan: Basic no la incluye
-        su = c.post("/api/signup", json={"restaurant_name": "Bar Semanal", "email": "wk@t.es", "password": "secreto123", "tables": 2}).json(); P = f"/api/r/{su['slug']}"; sw = {"Authorization": "Bearer " + su["token"]}
+        su = signup(c, "Bar Semanal", "wk@t.es", 2); H = admin_headers(c); P = f"/api/r/{su['slug']}"; sw = {"Authorization": "Bearer " + su["token"]}
         cat = c.post(f"{P}/owner/categories", json={"name": "C"}, headers=sw).json()["id"]; it = c.post(f"{P}/owner/items", json={"category_id": cat, "name": "Plato", "price_cents": 400}, headers=sw).json()["id"]; d2 = [[] for _ in range(7)]; d2[today] = [it]
         assert c.put(f"{P}/owner/weekly", json={"enabled": True, "days": d2}, headers=sw).status_code == 200 and c.get(f"{P}/menu").json()["weekly"]["days"][today] == [it]
         rid2 = next(x["id"] for x in c.get("/api/platform/restaurants", headers=H).json() if x["slug"] == su["slug"]); assert c.patch(f"/api/platform/restaurants/{rid2}", json={"plan": "basic"}, headers=H).status_code == 200
@@ -286,8 +308,8 @@ def test_central_login_and_isolation():
         def lg(u, p, **x): mm.HITS.clear(); return c.post("/api/login", json={"username": u, "password": p, **x})
         H = lambda d: {"Authorization": "Bearer " + d.json()["token"]}
         assert c.get("/").status_code == 200 and 'id="lf"' in c.get("/").text
-        a = c.post("/api/signup", json={"restaurant_name": "Iso Uno", "email": "uno@iso.es", "password": "secreto123", "tables": 2}).json()
-        b = c.post("/api/signup", json={"restaurant_name": "Iso Dos", "email": "dos@iso.es", "password": "secreto123", "tables": 2}).json()
+        a = signup(c, "Iso Uno", "uno@iso.es", 2)
+        b = signup(c, "Iso Dos", "dos@iso.es", 2)
         A, B = f"/api/r/{a['slug']}", f"/api/r/{b['slug']}"; wa = {"Authorization": "Bearer " + a["token"]}; wb = {"Authorization": "Bearer " + b["token"]}
         o = lg("UNO@iso.es", "secreto123").json(); assert o["slug"] == "iso-uno" and o["url"] == "/r/iso-uno/admin" and o["role"] == "owner"
         # mismo usuario y contrasena en dos restaurantes: cada ID abre solo el suyo
@@ -323,3 +345,93 @@ def test_central_login_and_isolation():
         with Session(engine) as db:
             r = db.exec(select(Restaurant).where(Restaurant.slug == "iso-dos")).first(); r.status = "suspended"; db.add(r); db.commit()
         assert c.get(f"{B}/staff/orders", headers=H(kb)).status_code == 403 and lg("ali@iso-dos", "clave123").status_code == 403 and lg("dos@iso.es", "secreto123").status_code == 200
+
+def glb(): body = b'{"asset":{"version":"2.0"}}  '; body += b" " * (-len(body) % 4); chunk = len(body).to_bytes(4, "little") + b"JSON" + body; return b"glTF" + (2).to_bytes(4, "little") + (12 + len(chunk)).to_bytes(4, "little") + chunk
+PDF = b"%PDF-1.4\n%comprobante\n"
+
+def test_platform_approval_agents_proofs_and_security():
+    import io, zipfile
+    from app.security import HITS
+    with TestClient(app) as c:
+        HITS.clear(); A = admin_headers(c); P_ = "/api/platform"
+        up = {"content-type": "application/octet-stream"}
+        # ---- agente: lo crea el admin, entra por la portada y debe cambiar la contrasena
+        ag = c.post(f"{P_}/agents", json={"email": "agente@x.es", "name": "Ali Agent", "commission_pct": 20}, headers=A).json()
+        lg = c.post("/api/login", json={"username": "agente@x.es", "password": ag["temp_password"]}).json(); assert lg["url"] == "/agent" and lg["must_change"]
+        G = {"Authorization": "Bearer " + lg["token"]}; assert c.get("/api/agent/overview", headers=G).status_code == 403
+        G = {"Authorization": "Bearer " + c.post("/api/account/password", json={"password": ag["temp_password"], "new": "agente-nueva-clave"}, headers=G).json()["token"]}
+        for path in ("restaurants", "dashboard", "users", "agents", "system", "payments"): assert c.get(f"{P_}/{path}", headers=G).status_code == 403
+        sub = c.post("/api/agent/restaurants", json={"restaurant_name": "Lead Cafe", "email": "lead@x.es"}, headers=G); assert sub.status_code == 201 and sub.json()["status"] == "pending"
+        rid = sub.json()["id"]; slug = next(x["slug"] for x in c.get("/api/agent/overview", headers=G).json()["restaurants"])
+        assert c.post("/api/login", json={"username": "lead@x.es", "password": "cualquiera1"}).status_code == 401  # aun sin contrasena
+        assert c.post(f"{P_}/restaurants/{rid}/approve", json={}, headers=G).status_code == 403  # el agente no aprueba
+        # ---- comprobante subido por el agente; el pago no aprueba por si solo
+        assert c.post(f"/api/agent/restaurants/{rid}/proofs?amount_cents=3900", content=b"<script>x</script>", headers={**G, **up}).status_code == 422
+        pr = c.post(f"/api/agent/restaurants/{rid}/proofs?amount_cents=3900&months=1&reference=EP-1", content=PDF, headers={**G, **up}); assert pr.status_code == 201
+        assert c.post("/api/agent/restaurants/1/proofs?amount_cents=1", content=PDF, headers={**G, **up}).status_code == 404  # restaurante ajeno
+        pid = pr.json()["id"]; f = c.get(f"{P_}/proofs/{pid}/file", headers=A); assert f.content == PDF and "attachment" in f.headers["content-disposition"] and c.get(f"{P_}/proofs/{pid}/file").status_code == 401
+        ap = c.post(f"{P_}/proofs/{pid}/approve", json={"amount_cents": 3900, "months": 1, "plan": "pro"}, headers=A).json(); assert ap["still_pending_approval"]
+        assert c.post(f"{P_}/proofs/{pid}/approve", json={"amount_cents": 3900, "months": 1}, headers=A).status_code == 409  # no dos veces
+        row = next(p for p in c.get(f"{P_}/payments", headers=A).json() if p["restaurant_id"] == rid); assert row["proof_id"] == pid and row["commission_cents"] == 780
+        assert c.patch(f"{P_}/restaurants/{rid}", json={"status": "active"}, headers=A).status_code == 409
+        before = next(x for x in c.get(f"{P_}/restaurants", headers=A).json() if x["id"] == rid)["valid_until"]
+        res = c.post(f"{P_}/restaurants/{rid}/approve", json={}, headers=A).json(); pw = res["temp_password"]; assert pw
+        after = next(x for x in c.get(f"{P_}/restaurants", headers=A).json() if x["id"] == rid); assert after["status"] == "active" and after["plan"] == "pro" and after["valid_until"] == before  # no pisa lo pagado
+        own = c.post("/api/login", json={"username": "lead@x.es", "password": pw}).json(); assert own["url"] == f"/r/{slug}/admin"; W = {"Authorization": "Bearer " + own["token"]}; R = f"/api/r/{slug}"
+        assert c.post(f"{P_}/agents/{c.get(f'{P_}/agents', headers=A).json()[0]['id']}/pay-commissions", headers=A).json()["paid_cents"] == 780
+        # ---- bloquear corta la sesion abierta y el login; el dueno no ve las rutas de plataforma
+        assert c.get(f"{P_}/restaurants", headers=W).status_code == 401
+        c.post(f"{P_}/restaurants/{rid}/reject", json={"reason": "prueba"}, headers=A)
+        assert c.get(f"{R}/owner/staff", headers=W).status_code == 401 and c.post("/api/login", json={"username": "lead@x.es", "password": pw}).json()["detail"] == "blocked"
+        assert c.post(f"{P_}/restaurants/{rid}/approve", json={}, headers=A).status_code == 200 and c.get(f"{R}/owner/staff", headers=W).status_code == 200
+        # ---- modelo 3D por restaurante
+        cat = c.post(f"{R}/owner/categories", json={"name": "C"}, headers=W).json()["id"]; iid = c.post(f"{R}/owner/items", json={"category_id": cat, "name": "Plato", "price_cents": 100}, headers=W).json()["id"]
+        assert c.post(f"{R}/owner/items/{iid}/model", content=b"no es un modelo" * 4, headers={**W, **up}).status_code == 422
+        assert c.post(f"{R}/owner/items/{iid}/model", content=glb(), headers=up).status_code == 401
+        name = c.post(f"{R}/owner/items/{iid}/model", content=glb(), headers={**W, **up}).json()["model"]
+        assert c.get(f"/r/{slug}/models/{name}.glb").content == glb() and c.head(f"/r/{slug}/models/{name}.glb").status_code == 200 and c.get(f"/r/star-kebab/models/{name}.glb").status_code == 404
+        assert c.post(f"/api/r/star-kebab/owner/items/{iid}/model", content=glb(), headers={**W, **up}).status_code == 401
+        # ---- entradas peligrosas y limites
+        for path in (f"{P_}/restaurants/{rid}/proofs", f"{P_}/payments/1/proof", f"/api/agent/restaurants/{rid}/proofs", f"{R}/owner/proofs"):
+            assert c.post(path, content=b"x" * 1000, headers=up).status_code == 401
+        assert c.post(f"{R}/owner/items", json={"category_id": cat, "name": "x", "price_cents": 1, "allergens": '"><img src=x onerror=alert(1)>'}, headers=W).status_code == 422
+        assert c.post("/api/login", content=b"x" * 300_000, headers={"content-type": "application/json"}).status_code == 413
+        h = c.get("/").headers; assert h["x-content-type-options"] == "nosniff" and "frame-ancestors 'self'" in h["content-security-policy"]
+        assert c.post("/api/signup", json={"restaurant_name": "Imitador", "email": ADMIN, "password": "secreto123"}).status_code == 409
+        # ---- contrasena propia, usuarios y reinicio por el admin
+        assert c.post(f"{R}/me/password", json={"password": "mal", "new": "otra-clave-1"}, headers=W).status_code == 422
+        W2 = {"Authorization": "Bearer " + c.post(f"{R}/me/password", json={"password": pw, "new": "mi-clave-nueva"}, headers=W).json()["token"]}
+        assert c.get(f"{R}/owner/staff", headers=W).status_code == 401 and c.get(f"{R}/owner/staff", headers=W2).status_code == 200
+        uid = next(u["id"] for u in c.get(f"{P_}/users", headers=A).json() if u["username"] == "lead@x.es")
+        t2 = c.post(f"{P_}/users/{uid}/reset-password", headers=A).json()["temp_password"]; assert c.get(f"{R}/owner/staff", headers=W2).status_code == 401
+        # ---- fuerza bruta: la cuenta se bloquea aunque luego acierten
+        HITS.clear()
+        codes = [c.post("/api/login", json={"username": "lead@x.es", "password": "mala"}).status_code for _ in range(9)]; assert codes[:8] == [401] * 8 and codes[8] == 429
+        assert c.post("/api/login", json={"username": "lead@x.es", "password": t2}).status_code == 429; HITS.clear()
+        # ---- detalle, sistema, copia completa (pide contrasena) y borrado seguro
+        d = c.get(f"{P_}/restaurants/{rid}", headers=A).json(); assert d["usage"]["dishes_with_3d_model"] == 1 and d["usage"]["storage_bytes"] > 0 and d["proofs"][0]["status"] == "approved"
+        s = c.get(f"{P_}/system", headers=A).json(); assert s["database"] in ("sqlite", "postgresql") and s["rows"]["restaurant"] >= 2
+        assert c.post(f"{P_}/system/backup/download", json={"password": "mal"}, headers=A).status_code == 422
+        z = zipfile.ZipFile(io.BytesIO(c.post(f"{P_}/system/backup/download", json={"password": ADMIN_PW}, headers=A).content)); assert any(n.startswith("db-") for n in z.namelist()) and any(n.endswith(".glb") for n in z.namelist())
+        assert c.post(f"{P_}/restaurants/{rid}/delete", json={"confirm": slug, "password": ADMIN_PW}, headers=A).status_code == 409  # tiene pagos
+        c.post("/api/signup", json={"restaurant_name": "Spam Bar", "email": "spam@x.es", "password": "secreto123", "tables": 2})
+        sp = next(x for x in c.get(f"{P_}/restaurants", headers=A).json() if x["slug"] == "spam-bar")
+        assert c.post(f"{P_}/restaurants/{sp['id']}/delete", json={"confirm": "spam-bar", "password": ADMIN_PW}, headers=A).status_code == 200
+        assert c.get("/api/r/spam-bar/menu").status_code == 404
+
+def test_initial_admin_must_change_password():
+    from sqlmodel import Session, select
+    from app.db import engine
+    from app.models import PlatformAccount
+    from app.console import DEFAULT_ADMIN_HASH
+    from app.security import HITS
+    with TestClient(app) as c:
+        HITS.clear()
+        with Session(engine) as db:  # simula una instalacion recien creada, con una clave temporal conocida por la prueba
+            from app.security import hp
+            a = db.exec(select(PlatformAccount).where(PlatformAccount.role == "admin")).one(); a.password_hash = hp("temporal-de-prueba"); a.must_change_password = 1; a.totp_enabled = 0; db.add(a); db.commit()
+        d = c.post("/api/login", json={"username": ADMIN, "password": "temporal-de-prueba"}).json(); H = {"Authorization": "Bearer " + d["token"]}
+        assert d["must_change"] and c.get("/api/platform/dashboard", headers=H).status_code == 403
+        assert c.post("/api/account/password", json={"password": "temporal-de-prueba", "new": "corta12345"}, headers=H).status_code == 422
+        n = c.post("/api/account/password", json={"password": "temporal-de-prueba", "new": "una-clave-bien-larga"}, headers=H).json()["token"]
+        assert c.get("/api/platform/dashboard", headers={"Authorization": "Bearer " + n}).status_code == 200 and c.get("/api/platform/dashboard", headers=H).status_code == 401

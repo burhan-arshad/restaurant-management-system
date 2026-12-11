@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 import httpx
 from sqlmodel import Session, select
 from .db import engine
-from .models import Plan, Restaurant, SubPayment, PlatformLog, User, now
+from .models import Plan, Restaurant, SubPayment, PlatformLog, PlatformAccount, User, now
 GRACE_DAYS = int(os.getenv("GRACE_DAYS", "3"))
 FEATURES = ["invoices", "team_roles", "table_alerts", "cash_close", "weekly_menu"]
 ALL = {f: True for f in FEATURES}
@@ -23,10 +23,11 @@ def add_months(d, n):
     y, mo = d.year + (d.month - 1 + n) // 12, (d.month - 1 + n) % 12 + 1
     return d.replace(year=y, month=mo, day=min(d.day, monthrange(y, mo)[1]))
 def effective_status(r):
-    if r.status in ("suspended", "cancelled") or r.valid_until is None: return r.status
+    if r.status in ("suspended", "cancelled", "pending", "blocked") or r.valid_until is None: return r.status
     n = now()
     if n <= r.valid_until: return r.status
     return "past_due" if n <= r.valid_until + timedelta(days=GRACE_DAYS) else "expired"
+LOCKED = ("pending", "blocked")  # sin aprobacion del admin del software nadie entra
 def is_active(r): return effective_status(r) in ("trial", "active", "past_due")
 def plan_of(db, code): return db.exec(select(Plan).where(Plan.code == code)).first()
 def features(db, r):
@@ -46,11 +47,14 @@ def log(db, action, rid=None, detail=""):
 def record_payment(db, r, amount, method, months, plan_code="", reference="", note=""):
     base = max(now(), r.valid_until or now()); new = add_months(base, months) if months else r.valid_until
     if months: r.valid_until = new
-    r.status = "active"
+    if r.status not in LOCKED: r.status = "active"  # un pago nunca sustituye a la aprobacion
     if months >= 12: r.billing_cycle = "year"
     elif months >= 1: r.billing_cycle = "month"
-    db.add(r); db.add(SubPayment(restaurant_id=r.id, amount_cents=amount, method=method, plan_code=plan_code or r.plan, months=months, reference=reference, note=note, period_end=new)); db.commit()
-    log(db, "payment", r.id, f"{amount} {method} +{months}m")
+    agent = db.get(PlatformAccount, r.agent_id) if r.agent_id else None
+    p = SubPayment(restaurant_id=r.id, amount_cents=amount, method=method, plan_code=plan_code or r.plan, months=months, reference=reference, note=note, period_end=new,
+                   agent_id=agent.id if agent else None, commission_cents=round(amount * agent.commission_pct / 100) if agent else 0)
+    db.add(r); db.add(p); db.commit(); db.refresh(p)
+    log(db, "payment", r.id, f"{amount} {method} +{months}m"); return p
 # ---------------- Stripe (opcional) ----------------
 def stripe_on(): return bool(os.getenv("STRIPE_SECRET_KEY"))
 def stripe_post(path, data):
@@ -89,7 +93,7 @@ def handle_stripe_event(db, ev):
             interval = (((o.get("lines") or {}).get("data") or [{}])[0].get("price") or {}).get("recurring", {}).get("interval") or ("year" if r.billing_cycle == "year" else "month")
             if not db.exec(select(SubPayment).where(SubPayment.reference == o.get("id", ""))).first():
                 record_payment(db, r, o["amount_paid"], "stripe", 12 if interval == "year" else 1, md.get("plan", ""), o.get("id", ""), "invoice.paid"); res = "paid"
-        elif t == "customer.subscription.deleted": r.status = "cancelled"; db.add(r); db.commit(); res = "cancelled"
+        elif t == "customer.subscription.deleted" and r.status not in LOCKED: r.status = "cancelled"; db.add(r); db.commit(); res = "cancelled"
         elif t == "customer.subscription.updated": r.cancel_at_period_end = 1 if o.get("cancel_at_period_end") else 0; db.add(r); db.commit(); res = "updated"
         elif t == "invoice.payment_failed": res = "payment_failed"
     log(db, "stripe:" + eid if eid else "stripe", r.id if r else None, f"{t} -> {res}"); return res

@@ -63,7 +63,7 @@
             <div>
                 <h1 data-h="h1"></h1>
                 <p class="lead" data-h="lead"></p>
-                <div class="cta"><a class="btn" href="/signup" data-h="start"></a><a class="btn ghost" href="/r/star-kebab" data-h="demo"></a></div>
+                <div class="cta"><a class="btn" href="/signup" data-h="start"></a><a class="btn ghost" id="demo" href="/r/star-kebab" data-h="demo" hidden></a></div>
             </div>
             <div class="card" id="login">
                 <h2 data-h="signin"></h2>
@@ -118,11 +118,11 @@
     <script>
         const H = {
             es: {
-                nF: "Funciones", nH: "Cómo funciona", nR: "Roles", nP: "Precios", signin: "Iniciar sesión", start: "Crear mi restaurante", demo: "Ver una carta de ejemplo",
+                nF: "Funciones", nH: "Cómo funciona", nR: "Roles", nP: "Precios", signin: "Iniciar sesión", start: "Solicitar mi cuenta", demo: "Ver una carta de ejemplo",
                 h1: "Tu restaurante, de la <em>mesa</em> a la <em>caja</em>.",
                 lead: "Carta digital con QR, pedidos en directo a cocina, avisos de mesa, cobros y cierre del día. Cada restaurante tiene su propio espacio y su propio equipo.",
                 id: "Email o ID de acceso", idHint: "Dueño: tu email. Equipo: usuario@codigo-del-restaurante.", forgot: "¿Olvidaste la contraseña? El equipo se la pide al dueño del restaurante.",
-                at: "Restaurante: ", cont: "Continuar en {r}", other: "O entra con otra cuenta:", e409: "Esa cuenta existe en más de un restaurante. Escribe email@codigo-del-restaurante.", e403: "La suscripción de este restaurante está inactiva. Avisa al dueño.", e429: "Demasiados intentos. Espera un minuto.", enet: "No se pudo conectar. Inténtalo de nuevo.",
+                pend: "Tu cuenta está pendiente de aprobación.", blk: "Esta cuenta está bloqueada. Contacta con el administrador.", at: "Restaurante: ", cont: "Continuar en {r}", other: "O entra con otra cuenta:", e409: "Esa cuenta existe en más de un restaurante. Escribe email@codigo-del-restaurante.", e403: "La suscripción de este restaurante está inactiva. Avisa al dueño.", e429: "Demasiados intentos. Espera un minuto.", enet: "No se pudo conectar. Inténtalo de nuevo.",
                 fT: "Qué incluye", fS: "Funciona en el navegador del móvil, la tablet o el ordenador.",
                 f: [["Carta digital y AR", "Tus clientes escanean el QR, ven la carta en español o inglés y, en los platos con modelo 3D, los ven en realidad aumentada."],
                 ["Un QR por mesa", "El pedido llega ya asociado a la mesa. También sirve para pedidos para llevar."],
@@ -134,20 +134,20 @@
                 ["Carta y menú semanal", "Categorías, platos, combos y extras. Menú del día para cada día de la semana, si lo quieres."],
                 ["Seguridad y copias", "Verificación en dos pasos para el dueño y copias de seguridad descargables de tu restaurante."]],
                 hT: "Cómo funciona", hS: "De cero a recibir pedidos.",
-                st: [["Crea tu restaurante", "Nombre, email, contraseña y número de mesas."], ["Monta la carta", "Añade categorías, platos y precios desde el panel."], ["Da acceso a tu equipo", "Crea usuarios de cocina, caja o camarero y entrégales su ID de acceso."], ["Imprime los QR", "Colócalos en las mesas y empieza a recibir pedidos."]],
+                st: [["Solicita tu cuenta", "Envía tus datos. Los revisamos y activamos tu acceso."], ["Monta la carta", "Añade categorías, platos y precios desde el panel."], ["Da acceso a tu equipo", "Crea usuarios de cocina, caja o camarero y entrégales su ID de acceso."], ["Imprime los QR", "Colócalos en las mesas y empieza a recibir pedidos."]],
                 rT: "Un solo acceso, cada uno a su pantalla", rS: "Todos entran por esta página. Según la cuenta, se abre su pantalla dentro de su restaurante y de ningún otro.",
                 rh: ["Rol", "Entra con", "Qué hace"],
                 rb: [["Dueño", "email", "Todo: carta, mesas, equipo, caja, facturas y suscripción."], ["Caja", "usuario@restaurante", "Pedidos y cobros."], ["Camarero", "usuario@restaurante", "Avisos de mesa, plano de sala y pedidos listos."], ["Cocina", "usuario@restaurante", "Tickets y estado de preparación."]],
                 note: "Caja y camarero dependen del plan.", pT: "Precios", pS: "Empieza con la prueba gratuita.", free: "Gratis", mo: " / mes", yr: " / año", days: " días gratis", perr: "No se pudieron cargar los planes.",
                 qT: "Preguntas frecuentes",
-                q: [["¿Varios restaurantes pueden usar StarOps?", "Sí. Cada dueño crea el suyo, con su carta, mesas, equipo, pedidos y cuentas separados."], ["¿Puede un empleado entrar en otro restaurante?", "No. Su cuenta pertenece al restaurante que la creó. Si el dueño la borra o le cambia la contraseña, la sesión abierta deja de funcionar."], ["¿El cliente necesita instalar una app o registrarse?", "No. Escanea el QR, escribe su nombre y pide."], ["¿Se puede pagar online?", "Todavía no. El cliente paga en el local, en efectivo o con tarjeta."]]
+                q: [["¿Varios restaurantes pueden usar StarOps?", "Sí. Cada dueño tiene el suyo, con su carta, mesas, equipo, pedidos y cuentas separados."], ["¿Puede un empleado entrar en otro restaurante?", "No. Su cuenta pertenece al restaurante que la creó. Si el dueño la borra o le cambia la contraseña, la sesión abierta deja de funcionar."], ["¿El cliente necesita instalar una app o registrarse?", "No. Escanea el QR, escribe su nombre y pide."], ["¿Se puede pagar online?", "Todavía no. El cliente paga en el local, en efectivo o con tarjeta."]]
             },
             en: {
-                nF: "Features", nH: "How it works", nR: "Roles", nP: "Pricing", signin: "Sign in", start: "Create my restaurant", demo: "See a sample menu",
+                nF: "Features", nH: "How it works", nR: "Roles", nP: "Pricing", signin: "Sign in", start: "Request my account", demo: "See a sample menu",
                 h1: "Your restaurant, from <em>table</em> to <em>till</em>.",
                 lead: "QR digital menu, live orders to the kitchen, table calls, payments and daily closing. Every restaurant gets its own space and its own team.",
                 id: "Email or login ID", idHint: "Owner: your email. Team: username@restaurant-code.", forgot: "Forgot your password? Team members ask the restaurant owner.",
-                at: "Restaurant: ", cont: "Continue to {r}", other: "Or sign in with another account:", e409: "That account exists in more than one restaurant. Type email@restaurant-code.", e403: "This restaurant's subscription is inactive. Tell the owner.", e429: "Too many attempts. Wait a minute.", enet: "Could not connect. Please try again.",
+                pend: "Your account is waiting for approval.", blk: "This account is blocked. Contact the administrator.", at: "Restaurant: ", cont: "Continue to {r}", other: "Or sign in with another account:", e409: "That account exists in more than one restaurant. Type email@restaurant-code.", e403: "This restaurant's subscription is inactive. Tell the owner.", e429: "Too many attempts. Wait a minute.", enet: "Could not connect. Please try again.",
                 fT: "What's included", fS: "Runs in the browser on phones, tablets and computers.",
                 f: [["Digital menu and AR", "Guests scan the QR, read the menu in Spanish or English and, for dishes with a 3D model, view them in augmented reality."],
                 ["A QR for every table", "Orders arrive already tied to the table. Takeaway orders work too."],
@@ -159,13 +159,13 @@
                 ["Menu and weekly specials", "Categories, dishes, combos and extras. An optional dish-of-the-day list for each weekday."],
                 ["Security and backups", "Two-step verification for owners and downloadable backups of your restaurant."]],
                 hT: "How it works", hS: "From zero to taking orders.",
-                st: [["Create your restaurant", "Name, email, password and number of tables."], ["Build your menu", "Add categories, dishes and prices in the panel."], ["Give your team access", "Create kitchen, cashier or waiter users and hand them their login ID."], ["Print the QR codes", "Put them on the tables and start receiving orders."]],
+                st: [["Request your account", "Send your details. We check them and switch your access on."], ["Build your menu", "Add categories, dishes and prices in the panel."], ["Give your team access", "Create kitchen, cashier or waiter users and hand them their login ID."], ["Print the QR codes", "Put them on the tables and start receiving orders."]],
                 rT: "One sign-in, each person on their own screen", rS: "Everyone signs in on this page. The account opens its screen inside its own restaurant and no other.",
                 rh: ["Role", "Signs in with", "What they do"],
                 rb: [["Owner", "email", "Everything: menu, tables, team, cash, invoices and subscription."], ["Cashier", "username@restaurant", "Orders and payments."], ["Waiter", "username@restaurant", "Table calls, floor map and ready orders."], ["Kitchen", "username@restaurant", "Tickets and cooking status."]],
                 note: "Cashier and waiter depend on the plan.", pT: "Pricing", pS: "Start with the free trial.", free: "Free", mo: " / month", yr: " / year", days: " days free", perr: "Could not load the plans.",
                 qT: "Questions",
-                q: [["Can several restaurants use StarOps?", "Yes. Each owner creates their own, with separate menu, tables, team, orders and accounts."], ["Can a team member get into another restaurant?", "No. The account belongs to the restaurant that created it. If the owner deletes it or changes its password, any open session stops working."], ["Do guests need an app or an account?", "No. They scan the QR, type their name and order."], ["Can guests pay online?", "Not yet. They pay at the restaurant, in cash or by card."]]
+                q: [["Can several restaurants use StarOps?", "Yes. Each owner has their own, with separate menu, tables, team, orders and accounts."], ["Can a team member get into another restaurant?", "No. The account belongs to the restaurant that created it. If the owner deletes it or changes its password, any open session stops working."], ["Do guests need an app or an account?", "No. They scan the QR, type their name and order."], ["Can guests pay online?", "Not yet. They pay at the restaurant, in cash or by card."]]
             }
         };
         const T = H[LG];
@@ -180,6 +180,8 @@
         fetch("/api/plans").then(r => { if (!r.ok) throw 0; return r.json() }).then(L => {
             $("#pl").innerHTML = L.map(p => `<div class="card" style="display:grid;gap:8px;align-content:start"><h3>${esc(p.name)}</h3><div style="font-size:1.8rem;font-weight:900;color:var(--pist)">${p.price_month_cents ? eur(p.price_month_cents) + `<small class="hint">${T.mo}</small>` : T.free}</div>${p.price_year_cents ? `<div class="sm2">${eur(p.price_year_cents)}${T.yr}</div>` : ""}${p.trial_days ? `<div class="sm2">${p.trial_days}${T.days}</div>` : ""}<div class="sm2">${tr("subTablesU")}: ${p.max_tables} · ${tr("subTeamU")}: ${p.max_staff}</div><div>${Object.entries(p.features).map(([k, v]) => `<span class="pill ${v ? "p-paid" : "st-cancelled"}" style="margin:2px">${v ? "✓" : "✗"} ${tr("feat_" + k)}</span>`).join("")}</div><a class="btn" href="/signup">${T.start}</a></div>`).join("")
         }).catch(() => $("#pl").innerHTML = `<p class="mut">${T.perr}</p>`);
+
+        fetch("/api/r/star-kebab/menu").then(r => $("#demo").hidden = !r.ok).catch(() => { });
 
         // ---- acceso unico ----
         let AT = new URLSearchParams(location.search).get("r") || "";
@@ -197,9 +199,10 @@
             try {
                 const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: f.u.value, password: f.p.value, code: f.c.value, restaurant: AT }) });
                 const d = await r.json();
+                if (r.ok && d.kind == "platform") { sessionStorage.pt = d.token; sessionStorage.removeItem("ptab"); location.href = d.url; return }
                 if (r.ok) { localStorage.setItem("tok-" + d.slug, d.token); localStorage.setItem("last", JSON.stringify({ slug: d.slug, name: d.restaurant, url: d.url })); location.href = d.url; return }
                 if (d.detail == "2fa_required" || d.detail == "2fa_invalid") { $("#cw").hidden = false; f.c.focus(); er.textContent = d.detail == "2fa_invalid" ? tr("tfBad") : "" }
-                else er.textContent = r.status == 409 ? T.e409 : r.status == 403 ? T.e403 : r.status == 429 ? T.e429 : tr("badlogin")
+                else er.textContent = r.status == 409 ? T.e409 : d.detail == "pending_approval" ? T.pend : d.detail == "blocked" ? T.blk : r.status == 403 ? T.e403 : r.status == 429 ? T.e429 : tr("badlogin")
             } catch (x) { er.textContent = T.enet }
             b.disabled = false
         };

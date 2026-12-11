@@ -113,7 +113,7 @@
     }
     function render() {
       lang(); const codes = [...new Set(items().flatMap(i => i.allergens ? i.allergens.split(",") : []))];
-      $("#fch").innerHTML = codes.map(c => `<button class="fchip ${AF.has(c) ? "on" : ""}" data-af="${c}">${t("without")} ${alName(c)}</button>`).join("");
+      $("#fch").innerHTML = codes.map(c => `<button class="fchip ${AF.has(c) ? "on" : ""}" data-af="${esc(c)}">${t("without")} ${esc(alName(c))}</button>`).join("");
       const cats = M.categories.map(c => ({ c, L: c.items.filter(vis) })).filter(x => x.L.length);
       $("#chips").innerHTML = (todayItems().length ? `<a class="chip" href="#wk">${t("wkToday")}</a>` : "") + cats.map(({ c }) => `<a class="chip" href="#c${c.id}">${esc(lname(c, "name", L))}</a>`).join("");
       $("#menu").innerHTML = (M.restaurant.open === false ? `<div class="card" style="border-color:var(--tom);margin-bottom:12px">${t("closed")}</div>` : "") + weeklyBlock() + cats.map(({ c, L: l }) => `<section id="c${c.id}"><h2>${esc(lname(c, "name", L))}</h2>${l.map(card).join("")}</section>`).join("") || `<div class="empty">${t("nores")}</div>`;
@@ -131,7 +131,7 @@
       const im = new Image(); im.src = await g.toDataURL("image/png"); await im.decode(); const c = document.createElement("canvas"); c.width = c.height = 192; const x = c.getContext("2d"), gr = x.createRadialGradient(96, 96, 10, 96, 96, 130); gr.addColorStop(0, "#4a3290"); gr.addColorStop(1, "#241540"); x.fillStyle = gr; x.fillRect(0, 0, 192, 192);
       const s = Math.min(192 / im.width, 192 / im.height); x.drawImage(im, (192 - im.width * s) / 2, (192 - im.height * s) / 2, im.width * s, im.height * s); return c.toDataURL("image/jpeg", .82)
     }
-    let tbusy = false; async function queueThumbs() { if (tbusy) return; tbusy = true; for (const m of new Set(items().map(i => i.model).filter(Boolean))) { try { const url = `/static/models/${m}.glb`, h = await fetch(url, { method: "HEAD" }); if (!h.ok) continue; const tag = h.headers.get("etag") || h.headers.get("last-modified") || "", c = cached(m); if (c && c.e == tag) continue; const d = await gen(url); setTh(m, d); try { localStorage.setItem("th3:" + m, JSON.stringify({ e: tag, d })) } catch (e) { } } catch (e) { } } tbusy = false }
+    let tbusy = false; async function queueThumbs() { if (tbusy) return; tbusy = true; for (const m of new Set(items().map(i => i.model).filter(Boolean))) { try { const url = `/r/${SLUG}/models/${m}.glb`, h = await fetch(url, { method: "HEAD" }); if (!h.ok) continue; const tag = h.headers.get("etag") || h.headers.get("last-modified") || "", c = cached(m); if (c && c.e == tag) continue; const d = await gen(url); setTh(m, d); try { localStorage.setItem("th3:" + m, JSON.stringify({ e: tag, d })) } catch (e) { } } catch (e) { } } tbusy = false }
     $("#menu").addEventListener("click", e => { const b = e.target; if (b.dataset.p) { addLine(by(b.dataset.p), []); render() } else if (b.dataset.m) { const ix = cart.findIndex(l => key(l) == b.dataset.m + ":"); if (ix >= 0) chg(ix, -1); render() } else { const o = b.closest("[data-open]"); if (o) openItem(by(o.dataset.open)) } });
     $("#q").oninput = e => { SRCH = e.target.value.trim().toLowerCase(); render() };
     $("#fch").onclick = e => { const c = e.target.dataset.af; if (!c) return; AF.has(c) ? AF.delete(c) : AF.add(c); render() };
@@ -140,7 +140,7 @@
     function openItem(i) {
       cur = i; $("#in").textContent = lname(i, "name", L); $("#id").textContent = lname(i, "description", L) || ""; $("#ia").innerHTML = (i.allergens ? i.allergens.split(",") : []).map(a => `<span>${esc(alName(a))}</span>`).join(""); $("#is").textContent = i.size_cm ? `${t("sz")}: ≈ ${i.size_cm} cm` : "";
       $("#ig").innerHTML = i.groups.map(g => `<div><label>${esc(lname(g, "name", L))}${g.required ? " · " + t("req") : ""}</label>${g.options.map(o => `<label class="opt"><input type="${g.multi ? "checkbox" : "radio"}" name="g${g.id}" value="${o.id}"><span>${esc(lname(o, "name", L))}</span><em>${o.price_cents ? "+" + eur(o.price_cents) : ""}</em></label>`).join("")}</div>`).join("");
-      const mv = $("#mv"); mv.hidden = !i.model; if (i.model) mv.src = `/static/models/${i.model}.glb`; $("#iadd").hidden = !i.available; upd(); $("#it").showModal()
+      const mv = $("#mv"); mv.hidden = !i.model; if (i.model) mv.src = `/r/${SLUG}/models/${i.model}.glb`; $("#iadd").hidden = !i.available; upd(); $("#it").showModal()
     }
     $("#mv").addEventListener("error", () => $("#mv").hidden = true); $("#ig").onchange = upd; $("#iadd").onclick = () => { addLine(cur, sel()); $("#it").close(); render() }; $("#ic").onclick = () => $("#it").close();
     const etaOf = () => { const u = cart.flatMap(l => Array(l.qty).fill(by(l.item_id).prep_minutes || 8)); if (!u.length) return 0; const m = Math.max(...u); return Math.min(90, Math.ceil(m + (u.reduce((a, b) => a + b, 0) - m) * (M.restaurant.extra_item_pct ?? 30) / 100)) };

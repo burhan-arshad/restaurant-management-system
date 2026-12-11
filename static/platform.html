@@ -6,138 +6,34 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="robots" content="noindex">
   <meta name="theme-color" content="#170f2b">
-  <title>StarOps Platform</title>
+  <title>StarOps · Software admin</title>
   <link rel="stylesheet" href="/static/style.css">
-  <style>
-    .kg {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-      gap: 10px;
-      margin-bottom: 18px
-    }
-
-    .fg {
-      display: grid;
-      gap: 10px;
-      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr))
-    }
-
-    .fg label {
-      margin: 0 0 3px
-    }
-
-    .rr {
-      display: grid;
-      gap: 6px;
-      grid-template-columns: 2fr 1.2fr 1fr 1.2fr 1fr auto;
-      align-items: center
-    }
-
-    @media(max-width:800px) {
-      .rr {
-        grid-template-columns: 1fr 1fr
-      }
-    }
-
-    .hd {
-      font-size: .72rem;
-      text-transform: uppercase;
-      letter-spacing: .1em;
-      color: var(--mut);
-      font-weight: 800
-    }
-
-    dialog {
-      max-width: 760px
-    }
-  </style>
+  <link rel="stylesheet" href="/static/console.css">
 </head>
 
 <body>
   <div class="top" style="max-width:1200px">
-    <div class="brand">Star<b>Ops</b><small>PLATFORM CONSOLE</small></div><button class="btn ghost sm" id="lo"
-      hidden>Log out</button>
+    <div class="brand">Star<b>Ops</b><small>SOFTWARE ADMIN</small></div><button class="btn ghost sm" id="lo" hidden>Log out</button>
   </div>
-  <main id="lg" style="max-width:420px">
-    <form class="card" id="lf" style="display:grid;gap:12px;margin-top:20px">
-      <h2>Platform access</h2>
-      <div><label>Platform key</label><input id="key" type="password" autocomplete="off" required></div>
-      <div><label>2FA code (if enabled)</label><input id="code" inputmode="numeric" maxlength="8"
-          autocomplete="one-time-code"></div>
-      <p class="err" id="er"></p><button class="btn">Enter</button>
+  <div class="wr">
+    <form class="card" id="lf" style="display:grid;gap:12px;max-width:420px;margin:20px auto" hidden>
+      <h2>Software admin</h2>
+      <div><label>Email</label><input id="em" type="email" autocomplete="username" required></div>
+      <div><label>Password</label><input id="pw" type="password" autocomplete="current-password" required></div>
+      <div id="cw" hidden><label>2-step code</label><input id="code" inputmode="numeric" maxlength="20" autocomplete="one-time-code"></div>
+      <p class="err" id="er"></p><button class="btn">Sign in</button>
     </form>
-  </main>
-  <div id="app" hidden>
-    <nav class="tabs2" id="tb"></nav>
-    <div class="wrap" style="max-width:1200px" id="pg"></div>
+    <div id="app" hidden>
+      <nav class="nav" id="nav"></nav>
+      <div id="pg"></div>
+    </div>
   </div>
   <dialog id="dg">
     <div class="sh" id="dgb"></div>
   </dialog>
   <script src="/static/common.js"></script>
-  <script>
-    const SC = { active: "p-paid", trial: "st-new", past_due: "st-preparing", expired: "p-unpaid", suspended: "st-cancelled", cancelled: "st-cancelled" }, FT = ["invoices", "team_roles", "table_alerts", "cash_close", "weekly_menu"], TABS = [["dash", "Dashboard"], ["rest", "Restaurants"], ["plans", "Plans"], ["pay", "Payments"], ["log", "Log"], ["set", "Settings"]];
-    let TK = sessionStorage.pt || "", TAB = sessionStorage.ptab || "dash", R = [], PL = [], D = { counts: {} }, ST = {}, PAYS = [], LOGS = [], F = { q: "", s: "" }, MON = "";
-    async function call(p, m = "GET", b, raw) { const r = await fetch("/api/platform" + p, { method: m, headers: { "Content-Type": "application/json", Authorization: "Bearer " + TK }, body: b ? JSON.stringify(b) : undefined }); if (r.status == 401) { out(); throw new Error("auth") } if (!r.ok) { let d = ""; try { d = (await r.json()).detail } catch (e) { } throw new Error(d || r.status) } return raw ? r : r.json() }
-    async function dl(p, name) { const r = await call(p, "GET", null, true), a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = name; a.click() }
-    const al = e => alert(e.message || "Error"), pill = (s) => `<span class="pill ${SC[s] || ""}">${s}</span>`, opt = (a, v) => a.map(x => `<option ${x == v ? "selected" : ""}>${x}</option>`).join("");
-    function out() { TK = ""; sessionStorage.removeItem("pt"); $("#app").hidden = true; $("#lg").hidden = false; $("#lo").hidden = true }
-    $("#lf").onsubmit = async e => { e.preventDefault(); $("#er").textContent = ""; try { const r = await fetch("/api/platform/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: $("#key").value, code: $("#code").value }) }); if (r.status == 404) return $("#er").textContent = "Console disabled: set PLATFORM_KEY on the server."; if (!r.ok) return $("#er").textContent = "Wrong key or code."; TK = (await r.json()).token; sessionStorage.pt = TK; boot() } catch (x) { $("#er").textContent = "Error" } };
-    $("#lo").onclick = out;
-    async function boot() { try { [D, R, PL, ST] = await Promise.all([call("/dashboard"), call("/restaurants"), call("/plans"), call("/settings")]) } catch (e) { return } $("#lg").hidden = true; $("#app").hidden = false; $("#lo").hidden = false; $("#tb").innerHTML = TABS.map(([k, l]) => `<button data-t="${k}" class="${k == TAB ? "on" : ""}">${l}</button>`).join(""); show(TAB) }
-    $("#tb").onclick = e => { if (e.target.dataset.t) show(e.target.dataset.t) };
-    async function show(t) { TAB = t; sessionStorage.ptab = t; document.querySelectorAll("#tb button").forEach(b => b.classList.toggle("on", b.dataset.t == t)); try { if (t == "pay") PAYS = await call("/payments?month=" + MON); if (t == "log") LOGS = await call("/log"); if (t == "dash") { D = await call("/dashboard"); R = await call("/restaurants") } } catch (e) { return } ({ dash, rest, plans, pay, log, set })[t]() }
-    const rname = id => (R.find(x => x.id == id) || {}).name || "#" + id, row = r => `<div class="card rr" style="margin-bottom:8px"><div><b>${esc(r.name)}</b><div class="mut" style="font-size:.78rem">/r/${esc(r.slug)} · ${esc(r.owner)}</div></div><div>${esc(r.plan_name)}<div class="mut" style="font-size:.78rem">${r.cycle}${r.discount_pct ? " · -" + r.discount_pct + "%" : ""}</div></div><div>${pill(r.effective)}</div><div>${r.valid_until || "∞"}<div class="mut" style="font-size:.78rem">${r.days_left != null ? r.days_left + " d" : ""}${r.cancel ? " · cancelling" : ""}</div></div><div class="mut" style="font-size:.8rem">T ${r.tables}/${r.max_tables} · S ${r.staff}/${r.max_staff}<br>${eur(r.mrr_cents)}/mo</div><button class="btn sm" data-m="${r.id}">Manage</button></div>`;
-    function dash() {
-      const c = D.counts || {}, k = (l, v) => `<div class="card kpi"><b>${v}</b><span>${l}</span></div>`; $("#pg").innerHTML = `<div class="kg">${k("Restaurants", D.total)}${k("Active", c.active || 0)}${k("Trial", c.trial || 0)}${k("Past due", c.past_due || 0)}${k("Expired", c.expired || 0)}${k("Suspended / cancelled", (c.suspended || 0) + (c.cancelled || 0))}${k("MRR", eur(D.mrr_cents))}${k("Revenue this month", eur(D.revenue_month_cents))}${k("Revenue total", eur(D.revenue_total_cents))}</div>
-<h3 style="margin:8px 0">Plan requests</h3>${(D.requests || []).map(q => `<div class="card li" style="margin-bottom:6px"><span><b>${esc(rname(q.restaurant_id))}</b> → ${esc(q.plan)} (${q.cycle}) · ${eur(q.amount_cents || 0)} · <span class="mut">${new Date(q.at + "Z").toLocaleString()}</span></span><button class="btn sm" data-m="${q.restaurant_id}">Manage</button></div>`).join("") || '<div class="mut">None</div>'}
-<h3 style="margin:18px 0 8px">Expiring in 7 days</h3>${(D.expiring || []).map(row).join("") || '<div class="mut">None</div>'}<h3 style="margin:18px 0 8px">Overdue</h3>${(D.overdue || []).map(row).join("") || '<div class="mut">None</div>'}`
-    }
-    function rest() { const L = R.filter(r => (!F.s || r.effective == F.s) && (!F.q || (r.name + r.slug + r.owner).toLowerCase().includes(F.q))); $("#pg").innerHTML = `<div class="row" style="margin-bottom:12px"><input id="fq" placeholder="Search name, slug, owner" value="${esc(F.q)}" style="flex:2"><select id="fs" style="flex:1"><option value="">All statuses</option>${["trial", "active", "past_due", "expired", "suspended", "cancelled"].map(s => `<option ${F.s == s ? "selected" : ""}>${s}</option>`).join("")}</select></div><div class="rr hd" style="margin-bottom:6px"><span>Restaurant</span><span>Plan</span><span>Status</span><span>Valid until</span><span>Usage</span><span></span></div>${L.map(row).join("") || '<div class="empty">No restaurants</div>'}`; $("#fq").oninput = e => { F.q = e.target.value.toLowerCase(); rest(); $("#fq").focus(); $("#fq").setSelectionRange(99, 99) }; $("#fs").onchange = e => { F.s = e.target.value; rest() } }
-    const planCard = p => `<div class="card" style="margin-bottom:10px"><div class="row" style="justify-content:space-between"><b>${esc(p.name)} <span class="mut">(${esc(p.code)})</span></b><span>${p.active ? "" : '<span class="pill st-cancelled">inactive</span> '}${p.public ? "" : '<span class="pill st-cancelled">hidden</span> '}<span class="pill st-new">${p.restaurants} restaurants</span></span></div><div class="mut" style="font-size:.85rem">${esc(p.description)}</div><div class="sm2" style="margin:6px 0">${eur(p.price_month_cents)}/mo · ${eur(p.price_year_cents)}/yr · trial ${p.trial_days}d · ${p.max_tables} tables · ${p.max_staff} team</div><div>${FT.map(f => `<span class="pill ${p.features[f] ? "p-paid" : "st-cancelled"}" style="margin:2px">${p.features[f] ? "✓" : "✗"} ${f}</span>`).join("")}</div><div class="acts" style="margin-top:8px"><button class="btn ghost sm" data-pe="${p.code}">Edit</button></div></div>`;
-    function plans() { $("#pg").innerHTML = `<button class="btn" data-pe="" style="margin-bottom:12px">+ New plan</button>` + PL.map(planCard).join("") }
-    function pay() { $("#pg").innerHTML = `<div class="row" style="margin-bottom:12px"><input id="pm" type="month" value="${MON}" style="flex:1"><button class="btn ghost" id="pc">CSV</button></div><div class="mut" style="margin-bottom:8px">Total: <b>${eur(PAYS.reduce((a, p) => a + p.amount_cents, 0))}</b> · ${PAYS.length} payments</div>${PAYS.map(p => `<div class="card li" style="margin-bottom:6px"><span>${new Date(p.at + "Z").toLocaleDateString()} · <b>${esc(p.restaurant)}</b> · ${esc(p.plan)} · ${esc(p.method)} · +${p.months}m <span class="mut">${esc(p.reference)} ${esc(p.note)}</span></span><b>${eur(p.amount_cents)}</b></div>`).join("") || '<div class="empty">No payments</div>'}`; $("#pm").onchange = e => { MON = e.target.value; show("pay") }; $("#pc").onclick = () => dl("/payments.csv?month=" + MON, "payments.csv").catch(al) }
-    function log() { $("#pg").innerHTML = LOGS.map(x => `<div class="li"><span><span class="mut">${new Date(x.at + "Z").toLocaleString()}</span> · <b>${esc(x.action)}</b> ${x.restaurant_id ? esc(rname(x.restaurant_id)) : ""} <span class="mut">${esc(x.detail)}</span></span></div>`).join("") || '<div class="empty">Empty</div>' }
-    function set() { const y = v => `<span class="pill ${v ? "p-paid" : "p-unpaid"}">${v ? "ON" : "OFF"}</span>`; $("#pg").innerHTML = `<div class="card"><div class="li"><span>Stripe (SECRET key)</span>${y(ST.stripe)}</div><div class="li"><span>Stripe webhook secret</span>${y(ST.stripe_webhook)}</div><div class="li"><span>Email (SMTP)</span>${y(ST.smtp)}</div><div class="li"><span>Platform 2FA (PLATFORM_TOTP_SECRET)</span>${y(ST.totp)}</div><div class="li"><span>Payment instructions (PAYMENT_INSTRUCTIONS)</span>${y(ST.instructions)}</div><div class="li"><span>Automatic reminders</span>${y(ST.reminders)}</div><div class="li"><span>Grace days after expiry</span><b>${ST.grace_days}</b></div><div class="li"><span>Public URL</span><b>${esc(ST.public_url || "not set")}</b></div><div class="li"><span>Stripe webhook URL</span><b style="word-break:break-all">${esc((ST.public_url || location.origin) + "/api/stripe/webhook")}</b></div></div><button class="btn" id="rm" style="margin-top:14px">Send due reminders now</button><p class="mut" id="rmo" style="margin-top:8px"></p>`; $("#rm").onclick = async () => { try { const r = await call("/reminders/run", "POST"); $("#rmo").textContent = `Sent: ${r.sent}${r.smtp ? "" : " (SMTP not configured)"}` } catch (e) { al(e) } } }
-    /* ---- dialogs ---- */
-    function openR(id) {
-      const r = R.find(x => x.id == id), p = PL.find(x => x.code == r.plan), base = p ? (r.cycle == "year" ? p.price_year_cents : p.price_month_cents) : 0, sug = (Math.round(base * (100 - r.discount_pct) / 100) / 100).toFixed(2);
-      $("#dgb").innerHTML = `<h2>${esc(r.name)} ${pill(r.effective)}</h2><p class="mut">/r/${esc(r.slug)} · ${esc(r.owner)} · orders ${r.orders}${r.created ? " · since " + r.created.slice(0, 10) : ""}</p>
-<form id="rf" data-id="${r.id}" class="fg"><div><label>Plan</label><select name="plan">${PL.map(x => `<option value="${x.code}" ${x.code == r.plan ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></div><div><label>Cycle</label><select name="billing_cycle">${opt(["month", "year"], r.cycle)}</select></div><div><label>Status</label><select name="status">${opt(["trial", "active", "suspended", "cancelled"], r.status)}</select></div><div><label>Valid until</label><input name="valid_until" type="date" value="${r.valid_until}"></div><div><label>Max tables</label><input name="max_tables" type="number" value="${r.max_tables}"></div><div><label>Max team</label><input name="max_staff" type="number" value="${r.max_staff}"></div><div><label>Discount %</label><input name="discount_pct" type="number" min="0" max="100" value="${r.discount_pct}"></div><div><label>Billing email</label><input name="billing_email" type="email" value="${esc(r.billing_email)}"></div><div style="grid-column:1/-1"><label>Notes (private)</label><textarea name="notes" rows="2">${esc(r.notes)}</textarea></div><button class="btn" style="grid-column:1/-1">Save changes</button></form>
-<h3 style="margin-top:14px">Record a payment</h3><form id="pf" data-id="${r.id}" class="fg"><div><label>Amount (€)</label><input name="a" type="number" step="0.01" min="0" value="${sug}" required></div><div><label>Method</label><select name="method">${opt(["bank", "bizum", "cash", "card", "paypal", "other"], "bank")}</select></div><div><label>Months</label><input name="months" type="number" min="0" max="36" value="${r.cycle == "year" ? 12 : 1}"></div><div><label>Reference</label><input name="reference" maxlength="100"></div><div style="grid-column:1/-1"><label>Note</label><input name="note" maxlength="200"></div><button class="btn" style="grid-column:1/-1">Record payment and extend</button></form>
-<h3 style="margin-top:14px">Give extra days</h3><form id="ef" data-id="${r.id}" class="fg"><div><label>Days</label><input name="days" type="number" min="1" max="365" value="7" required></div><div><label>Reason</label><input name="reason" maxlength="200"></div><button class="btn ghost" style="grid-column:1/-1">Add days</button></form>
-<div class="acts" style="margin-top:14px"><button class="btn sm" data-imp="${r.id}">Open as owner (support)</button><button class="btn ghost sm" data-exp="${r.id}">Export backup</button><button class="btn ghost sm" data-pw="${r.id}">Reset owner password</button><button class="btn ${r.status == "suspended" ? "" : "tom"} sm" data-sus="${r.id}">${r.status == "suspended" ? "Reactivate" : "Suspend"}</button><button class="btn ghost sm" id="dgx">Close</button></div>`; $("#dg").showModal()
-    }
-    function openP(code) {
-      const p = PL.find(x => x.code == code) || { code: "", name: "", description: "", price_month_cents: 0, price_year_cents: 0, trial_days: 0, max_tables: 20, max_staff: 5, features: { invoices: 1, team_roles: 1, table_alerts: 1, cash_close: 1, weekly_menu: 1 }, active: 1, public: 1, sort: 0, pay_link_month: "", pay_link_year: "" }, n = !code;
-      $("#dgb").innerHTML = `<h2>${n ? "New plan" : "Edit plan"}</h2><form id="plf" data-new="${n ? 1 : ""}" class="fg"><div><label>Code</label><input name="code" value="${esc(p.code)}" pattern="[a-z0-9_-]{2,20}" ${n ? "" : "readonly"} required></div><div><label>Name</label><input name="name" value="${esc(p.name)}" required></div><div style="grid-column:1/-1"><label>Description</label><input name="description" value="${esc(p.description)}"></div><div><label>Price / month (€)</label><input name="pm" type="number" step="0.01" value="${p.price_month_cents / 100}"></div><div><label>Price / year (€)</label><input name="py" type="number" step="0.01" value="${p.price_year_cents / 100}"></div><div><label>Trial days</label><input name="trial_days" type="number" value="${p.trial_days}"></div><div><label>Max tables</label><input name="max_tables" type="number" value="${p.max_tables}"></div><div><label>Max team</label><input name="max_staff" type="number" value="${p.max_staff}"></div><div><label>Sort</label><input name="sort" type="number" value="${p.sort}"></div>
-<div style="grid-column:1/-1" class="row">${FT.map(f => `<label class="tg"><input type="checkbox" name="f_${f}" ${p.features[f] ? "checked" : ""}> ${f}</label>`).join("")}<label class="tg"><input type="checkbox" name="active" ${p.active ? "checked" : ""}> active</label><label class="tg"><input type="checkbox" name="public" ${p.public ? "checked" : ""}> public</label></div><div style="grid-column:1/-1"><label>Payment link / month (https, e.g. Paddle or PayPal)</label><input name="pay_link_month" value="${esc(p.pay_link_month)}"></div><div style="grid-column:1/-1"><label>Payment link / year</label><input name="pay_link_year" value="${esc(p.pay_link_year)}"></div>${n ? "" : `<label class="tg" style="grid-column:1/-1"><input type="checkbox" name="apply"> apply table/team limits to restaurants already on this plan</label>`}<button class="btn" style="grid-column:1/-1">Save plan</button></form><div class="acts" style="margin-top:12px">${n ? "" : `<button class="btn tom sm" data-pd="${esc(p.code)}">Delete</button>`}<button class="btn ghost sm" id="dgx">Close</button></div>`; $("#dg").showModal()
-    }
-    const num = v => parseInt(v) || 0, cents = v => Math.round(parseFloat(v || 0) * 100) || 0;
-    document.addEventListener("click", async e => {
-      const b = e.target.closest("button"); if (!b) return; const d = b.dataset; try {
-        if (d.m) openR(d.m); else if (d.pe !== undefined) openP(d.pe); else if (b.id == "dgx") $("#dg").close();
-        else if (d.imp) { const r = await call(`/restaurants/${d.imp}/impersonate`, "POST"); window.open(r.url, "_blank", "noopener") }
-        else if (d.exp) { const r = R.find(x => x.id == d.exp); await dl(`/restaurants/${d.exp}/export`, r.slug + "-export.json.gz") }
-        else if (d.pw) { const p = prompt("New owner password (min 8). The owner's 2FA is reset too."); if (p) { await call(`/restaurants/${d.pw}/reset-owner-password`, "POST", { password: p }); alert("Done") } }
-        else if (d.sus) { const r = R.find(x => x.id == d.sus); await call("/restaurants/" + d.sus, "PATCH", { status: r.status == "suspended" ? "active" : "suspended" }); $("#dg").close(); await boot() }
-        else if (d.pd) { if (confirm("Delete plan " + d.pd + "?")) { await call("/plans/" + d.pd, "DELETE"); $("#dg").close(); await boot() } }
-      } catch (x) { al(x) }
-    });
-    document.addEventListener("submit", async e => {
-      e.preventDefault(); const f = e.target, id = f.dataset.id; try {
-        if (f.id == "rf") { const v = {}; new FormData(f).forEach((x, k) => v[k] = x);["max_tables", "max_staff", "discount_pct"].forEach(k => v[k] = num(v[k])); await call("/restaurants/" + id, "PATCH", v); $("#dg").close(); await boot() }
-        else if (f.id == "pf") { await call(`/restaurants/${id}/payments`, "POST", { amount_cents: cents(f.a.value), method: f.method.value, months: num(f.months.value), reference: f.reference.value, note: f.note.value }); $("#dg").close(); await boot() }
-        else if (f.id == "ef") { await call(`/restaurants/${id}/extend`, "POST", { days: num(f.days.value), reason: f.reason.value }); $("#dg").close(); await boot() }
-        else if (f.id == "plf") {
-          const v = { code: f.code.value, name: f.name.value, description: f.description.value, price_month_cents: cents(f.pm.value), price_year_cents: cents(f.py.value), trial_days: num(f.trial_days.value), max_tables: num(f.max_tables.value), max_staff: num(f.max_staff.value), sort: num(f.sort.value), active: f.active.checked, public: f.public.checked, pay_link_month: f.pay_link_month.value, pay_link_year: f.pay_link_year.value, features: {} }; FT.forEach(k => v.features[k] = f["f_" + k].checked);
-          if (f.dataset.new) await call("/plans", "POST", v); else await call(`/plans/${v.code}?apply=${f.apply && f.apply.checked ? 1 : 0}`, "PATCH", v); $("#dg").close(); await boot()
-        }
-      } catch (x) { al(x) }
-    });
-    document.addEventListener("change", e => { if (e.target.name == "plan" && e.target.form && e.target.form.id == "rf") { const p = PL.find(x => x.code == e.target.value), f = e.target.form; if (p) { f.max_tables.value = p.max_tables; f.max_staff.value = p.max_staff } } });
-    if (TK) boot();
-  </script>
+  <script src="/static/console.js"></script>
+  <script src="/static/platform.js"></script>
 </body>
 
 </html>

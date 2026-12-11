@@ -1,0 +1,8 @@
+# HTTPS automatico para tu dominio
+{$DOMAIN} {
+	encode gzip
+	request_body {
+		max_size 17MB
+	}
+	reverse_proxy app:8000
+}

@@ -98,6 +98,15 @@ Off by default. In *Admin → Menu → Weekly menu (optional)* the owner switche
 **Upgrading:** no database migration. Everyone has to sign in once again (old session tokens are no longer accepted). The old `/api/r/<slug>/login` endpoint still works.
 One owner email = one restaurant (as before).
 
+## v1.2 — software admin, agents, approval, uploads, hardening
+**Software admin** (`/platform`, or sign in on `/`): created on first start for `ADMIN_EMAIL` (default `burhanarshad707@gmail.com`) with a temporary password that must be changed at first sign-in. It replaces `PLATFORM_KEY` / `PLATFORM_TOTP_SECRET`, which are no longer used (older sections above that mention them are obsolete). Lost access: `python -m app.admin_reset`.
+**Approval.** Every new restaurant (sign-up, agent or admin) is *pending* until the admin approves it; nobody can sign in before. A payment alone never approves.
+**Agents** (`/agent`): register clients, upload receipts for their own clients, see their commission (a % of every payment of their clients).
+**Offline payments:** owners, agents and the admin upload receipts (PDF/JPG/PNG/WEBP, 5 MB); the admin accepts or rejects them.
+**3D models:** owners upload `.glb` files (15 MB each, `MODEL_QUOTA_MB` = 300 per restaurant) in *Admin → Menu*. Files live in `DATA_DIR` (default `userdata/`).
+**Hardening:** account lockout, request size limits, security headers/CSP, upload content checks, CSV formula protection, a per-install secret key, API docs and demo data off in production, and a fix for script injection through dish allergens.
+**Deploy:** see `DEPLOY.md` (replaces the free-hosting steps below).
+
 ## Tests
 `pytest -q` — covers ordering, server-side prices, roles, availability and tenant checks.
 
