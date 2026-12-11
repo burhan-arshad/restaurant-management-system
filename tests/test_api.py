@@ -175,6 +175,7 @@ def test_legal_2fa_roles_subscription_modify_backup(monkeypatch):
         assert c.patch(f"/api/platform/restaurants/{rid}", json={"valid_until": ""}, headers=H).status_code == 200 and c.get(f"{P}/menu").json()["restaurant"]["open"] is True
         assert c.post(f"/api/platform/restaurants/{rid}/reset-owner-password", json={"password": "admin123"}, headers=H).status_code == 200
         # ---- copias de seguridad y restauracion
+        assert c.get(f"{P}/owner/backup", headers=w).status_code == 401; w = tok(c, "owner", "admin123")  # cambiar la contrasena cierra las sesiones abiertas
         raw = c.get(f"{P}/owner/backup", headers=w); data = js.loads(gzip.decompress(raw.content)); assert data["tables"]["restaurant"][0]["slug"] == "star-kebab" and len(data["tables"]["invoice"]) >= 3
         with Session(engine) as db: newr = bk.import_restaurant(db, data)
         assert newr.slug == "star-kebab-restored" and len(c.get(f"/api/r/{newr.slug}/menu").json()["categories"]) == len(c.get(f"{P}/menu").json()["categories"])
@@ -278,3 +279,47 @@ def test_weekly_menu(monkeypatch):
         assert c.put(f"{P}/owner/weekly", json={"enabled": True, "days": d2}, headers=sw).status_code == 200 and c.get(f"{P}/menu").json()["weekly"]["days"][today] == [it]
         rid2 = next(x["id"] for x in c.get("/api/platform/restaurants", headers=H).json() if x["slug"] == su["slug"]); assert c.patch(f"/api/platform/restaurants/{rid2}", json={"plan": "basic"}, headers=H).status_code == 200
         assert c.get(f"{P}/menu").json()["weekly"] == {"enabled": False} and c.put(f"{P}/owner/weekly", json={"enabled": True, "days": d2}, headers=sw).status_code == 402 and c.get(f"{P}/owner/weekly", headers=sw).json()["available"] is False
+
+def test_central_login_and_isolation():
+    import app.main as mm; mm.HITS.clear()
+    with TestClient(app) as c:
+        def lg(u, p, **x): mm.HITS.clear(); return c.post("/api/login", json={"username": u, "password": p, **x})
+        H = lambda d: {"Authorization": "Bearer " + d.json()["token"]}
+        assert c.get("/").status_code == 200 and 'id="lf"' in c.get("/").text
+        a = c.post("/api/signup", json={"restaurant_name": "Iso Uno", "email": "uno@iso.es", "password": "secreto123", "tables": 2}).json()
+        b = c.post("/api/signup", json={"restaurant_name": "Iso Dos", "email": "dos@iso.es", "password": "secreto123", "tables": 2}).json()
+        A, B = f"/api/r/{a['slug']}", f"/api/r/{b['slug']}"; wa = {"Authorization": "Bearer " + a["token"]}; wb = {"Authorization": "Bearer " + b["token"]}
+        o = lg("UNO@iso.es", "secreto123").json(); assert o["slug"] == "iso-uno" and o["url"] == "/r/iso-uno/admin" and o["role"] == "owner"
+        # mismo usuario y contrasena en dos restaurantes: cada ID abre solo el suyo
+        for P, w in ((A, wa), (B, wb)): assert c.post(f"{P}/owner/staff", json={"username": "ali", "password": "clave123", "role": "kitchen"}, headers=w).status_code == 201
+        ka, kb = lg("ali@iso-uno", "clave123"), lg("ali@iso-dos", "clave123")
+        assert ka.json()["url"] == "/r/iso-uno/kitchen" and kb.json()["slug"] == "iso-dos"
+        assert lg("ali", "clave123").status_code == 401  # sin codigo de restaurante no se adivina
+        assert lg("ali", "clave123", restaurant="iso-dos").json()["slug"] == "iso-dos"
+        assert c.get(f"{A}/staff/orders", headers=H(ka)).status_code == 200
+        for path in ("staff/orders", "owner/staff", "owner/report", "me"): assert c.get(f"{B}/{path}", headers=H(ka)).status_code == 401
+        assert c.get(f"{B}/owner/staff", headers=wa).status_code == 401
+        assert c.post(f"{A}/owner/staff", json={"username": "dos@iso.es", "password": "clave123", "role": "kitchen"}, headers=wa).status_code == 422  # nadie puede ocupar el email de otro dueno
+        assert c.post(f"{A}/owner/staff", json={"username": "ALI", "password": "clave123", "role": "kitchen"}, headers=wa).status_code == 409
+        for role in ("waiter", "cashier"):
+            c.post(f"{A}/owner/staff", json={"username": role, "password": "clave123", "role": role}, headers=wa)
+        assert lg("waiter@iso-uno", "clave123").json()["url"] == "/r/iso-uno/waiter" and lg("cashier@iso-uno", "clave123").json()["url"] == "/r/iso-uno/admin"
+        uid = next(u["id"] for u in c.get(f"{A}/owner/staff", headers=wa).json() if u["username"] == "ali")
+        # cambiar la contrasena cierra la sesion; borrar la cuenta tambien
+        c.post(f"{A}/owner/staff/{uid}/password", json={"password": "otra1234"}, headers=wa)
+        assert c.get(f"{A}/staff/orders", headers=H(ka)).status_code == 401
+        k2 = lg("ali@iso-uno", "otra1234"); assert c.get(f"{A}/staff/orders", headers=H(k2)).status_code == 200
+        with c.websocket_connect(f"/ws/r/iso-uno/kitchen?token={k2.json()['token']}"): pass
+        assert c.delete(f"{A}/owner/staff/{uid}", headers=wa).status_code == 200
+        assert c.get(f"{A}/staff/orders", headers=H(k2)).status_code == 401 and lg("ali@iso-uno", "otra1234").status_code == 401
+        import pytest
+        for bad in (k2.json()["token"], kb.json()["token"]):
+            with pytest.raises(Exception):
+                with c.websocket_connect(f"/ws/r/iso-uno/kitchen?token={bad}") as ws: ws.receive_text()
+        # suscripcion inactiva: el equipo queda fuera, el dueno puede entrar
+        from sqlmodel import Session, select
+        from app.db import engine
+        from app.models import Restaurant
+        with Session(engine) as db:
+            r = db.exec(select(Restaurant).where(Restaurant.slug == "iso-dos")).first(); r.status = "suspended"; db.add(r); db.commit()
+        assert c.get(f"{B}/staff/orders", headers=H(kb)).status_code == 403 and lg("ali@iso-dos", "clave123").status_code == 403 and lg("dos@iso.es", "secreto123").status_code == 200

@@ -6,7 +6,7 @@ from email.message import EmailMessage
 from alembic import command
 from alembic.config import Config
 from fastapi import FastAPI, Depends, HTTPException, Request, BackgroundTasks, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from fpdf import FPDF
@@ -39,21 +39,26 @@ def rest(slug: str, db=Depends(get_db)):
     r = db.exec(select(Restaurant).where(Restaurant.slug == slug)).first()
     if not r: raise HTTPException(404, "Restaurante no encontrado")
     return r
-def make_token(r, role, uid=0): return jwt.encode({"rid": r.id, "role": role, "uid": uid, "exp": datetime.utcnow() + timedelta(hours=12)}, SECRET, algorithm="HS256")
-def verify(token, r):
+def pw_mark(u): return hashlib.sha256(u.password_hash.encode()).hexdigest()[:16]  # cambia al cambiar la contrasena
+def make_token(r, u): return jwt.encode({"rid": r.id, "role": u.role, "uid": u.id, "pv": pw_mark(u), "exp": datetime.utcnow() + timedelta(hours=12)}, SECRET, algorithm="HS256")
+def token_user(token, r, db):  # el token no basta: el usuario debe seguir existiendo EN ESTE restaurante, con el mismo rol y contrasena
     try: p = jwt.decode(token, SECRET, algorithms=["HS256"])
     except Exception: return None
-    return p if p.get("rid") == r.id else None
+    if p.get("rid") != r.id: return None
+    u = db.get(User, p.get("uid") or 0)
+    if not u or u.restaurant_id != r.id or u.role != p.get("role") or p.get("pv") != pw_mark(u): return None
+    return u
 def staff(*roles):
-    def dep(request: Request, r=Depends(rest)):
-        p = verify(request.headers.get("authorization", "")[7:], r)
-        if not p: raise HTTPException(401, "auth")
-        if p.get("role") not in roles: raise HTTPException(403, "forbidden")
+    def dep(request: Request, r=Depends(rest), db=Depends(get_db)):
+        u = token_user(request.headers.get("authorization", "")[7:], r, db)
+        if not u: raise HTTPException(401, "auth")
+        if u.role not in roles: raise HTTPException(403, "forbidden")
+        if u.role != "owner" and not billing.is_active(r): raise HTTPException(403, "Suscripcion inactiva")
         return r
     return dep
 def me_dep(request: Request, r=Depends(rest), db=Depends(get_db)):
-    p = verify(request.headers.get("authorization", "")[7:], r); u = db.get(User, (p or {}).get("uid") or 0)
-    if not p or not u or u.restaurant_id != r.id: raise HTTPException(401, "auth")
+    u = token_user(request.headers.get("authorization", "")[7:], r, db)
+    if not u: raise HTTPException(401, "auth")
     return r, u
 anyStaff, owner, ops, floor_ = staff("owner", "kitchen", "waiter", "cashier"), staff("owner"), staff("owner", "cashier"), staff("owner", "cashier", "waiter")
 
@@ -90,7 +95,7 @@ class SignupIn(BaseModel):
     restaurant_name: str = Field(min_length=2, max_length=60); email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=120)
     password: str = Field(min_length=8, max_length=100); tables: int = Field(10, ge=0, le=50)
 class StaffIn(BaseModel):
-    username: str = Field(min_length=3, max_length=60, pattern=r"^[A-Za-z0-9_.@-]+$"); password: str = Field(min_length=6, max_length=100); role: str = Field(pattern="^(cashier|waiter|kitchen)$")
+    username: str = Field(min_length=3, max_length=60, pattern=r"^[A-Za-z0-9_.-]+$"); password: str = Field(min_length=6, max_length=100); role: str = Field(pattern="^(cashier|waiter|kitchen)$")
 class PwIn(BaseModel): password: str = Field(min_length=6, max_length=100)
 class DayOpenIn(BaseModel): opening_cash_cents: int = Field(0, ge=0, le=10_000_000)
 class DayCloseIn(BaseModel): counted_cash_cents: int = Field(ge=0, le=10_000_000); notes: str = Field("", max_length=300); force: bool = False
@@ -275,17 +280,42 @@ def use_recovery(u, code):
     hs = json.loads(u.recovery_hashes or "[]"); h = twofa.hash_code(code)
     if h in hs: hs.remove(h); u.recovery_hashes = json.dumps(hs); return True
     return False
+ROLE_PAGE = {"owner": "admin", "cashier": "admin", "waiter": "waiter", "kitchen": "kitchen"}
+def finish_login(db, r, u, code):  # comun a los dos logins; la contrasena ya esta comprobada
+    if u.role != "owner" and not is_active(r): raise HTTPException(403, "Suscripcion inactiva")
+    if u.totp_enabled:
+        if not code.strip(): raise HTTPException(401, "2fa_required")
+        if not (twofa.totp_ok(u, code) or use_recovery(u, code)): raise HTTPException(401, "2fa_invalid")
+        db.add(u); db.commit()
+    return {"token": make_token(r, u), "role": u.role, "slug": r.slug, "restaurant": r.name, "url": f"/r/{r.slug}/{ROLE_PAGE[u.role]}"}
 @app.post("/api/r/{slug}/login")
 def login(body: LoginIn, request: Request, r=Depends(rest), db=Depends(get_db)):
     limit(request, "login", 10)
     u = db.exec(select(User).where(User.restaurant_id == r.id, User.username == body.username)).first()
     if not u or not vp(body.password, u.password_hash): raise HTTPException(401, "Usuario o contrasena incorrectos")
-    if u.role != "owner" and not is_active(r): raise HTTPException(403, "Suscripcion inactiva")
-    if u.totp_enabled:
-        if not body.code.strip(): raise HTTPException(401, "2fa_required")
-        if not (twofa.totp_ok(u, body.code) or use_recovery(u, body.code)): raise HTTPException(401, "2fa_invalid")
-        db.add(u); db.commit()
-    return {"token": make_token(r, u.role, u.id), "role": u.role}
+    return finish_login(db, r, u, body.code)
+
+def find_accounts(db, ident, slug):
+    """Dueno: su email. Equipo: usuario@codigo-del-restaurante. Nunca se busca un usuario de equipo en todos los restaurantes."""
+    ident, slug = ident.strip().lower(), slug.strip().lower()
+    def q(*w): return db.exec(select(User, Restaurant).join(Restaurant, User.restaurant_id == Restaurant.id).where(*w)).all()
+    if slug:  # llega desde el enlace de un restaurante
+        found = q(Restaurant.slug == slug, func.lower(User.username) == ident)
+        if found: return found
+    if "@" not in ident: return []
+    found = q(User.role == "owner", func.lower(User.username) == ident)
+    if found: return found
+    name, _, code = ident.rpartition("@")
+    return q(Restaurant.slug == code, func.lower(User.username) == name)
+class CentralLoginIn(LoginIn): username: str = Field(max_length=130); restaurant: str = Field("", max_length=60)
+@app.post("/api/login")
+def central_login(body: CentralLoginIn, request: Request, db=Depends(get_db)):
+    limit(request, "login", 10)
+    ok = [(u, r) for u, r in find_accounts(db, body.username, body.restaurant) if vp(body.password, u.password_hash)]
+    if not ok: raise HTTPException(401, "Usuario o contrasena incorrectos")
+    if len(ok) > 1: raise HTTPException(409, "need_code")  # p. ej. copia restaurada: usar email@codigo
+    u, r = ok[0]
+    return finish_login(db, r, u, body.code)
 
 @app.post("/api/signup", status_code=201)
 def signup(b: SignupIn, request: Request, db=Depends(get_db)):
@@ -299,7 +329,7 @@ def signup(b: SignupIn, request: Request, db=Depends(get_db)):
     db.add(r); db.commit(); db.refresh(r)
     ow = User(restaurant_id=r.id, username=email, password_hash=hp(b.password), role="owner"); db.add(ow)
     for t in range(1, min(b.tables, r.max_tables) + 1): db.add(DiningTable(restaurant_id=r.id, number=t))
-    db.commit(); db.refresh(ow); return {"slug": slug, "token": make_token(r, "owner", ow.id)}
+    db.commit(); db.refresh(ow); return {"slug": slug, "token": make_token(r, ow)}
 
 @app.post("/api/r/{slug}/track/{code}/cancel")
 def cancel_order(code: str, bg: BackgroundTasks, r=Depends(rest), db=Depends(get_db)):
@@ -345,7 +375,7 @@ def staff_list(r=Depends(owner), db=Depends(get_db)):
     return [{"id": u.id, "username": u.username, "role": u.role} for u in db.exec(select(User).where(User.restaurant_id == r.id).order_by(User.id))]
 @app.post("/api/r/{slug}/owner/staff", status_code=201)
 def staff_add(b: StaffIn, r=Depends(owner), db=Depends(get_db)):
-    if db.exec(select(User).where(User.restaurant_id == r.id, User.username == b.username)).first(): raise HTTPException(409, "Ese usuario ya existe")
+    if db.exec(select(User).where(User.restaurant_id == r.id, func.lower(User.username) == b.username.lower())).first(): raise HTTPException(409, "Ese usuario ya existe")
     team = db.exec(select(User).where(User.restaurant_id == r.id, User.role != "owner")).all()
     if b.role in ("cashier", "waiter"): need_feat(db, r, "team_roles")
     if b.role == "cashier" and any(u.role == "cashier" for u in team): raise HTTPException(409, "Ya existe un cajero")
@@ -605,8 +635,11 @@ async def ws_loop(ws, key):
     finally: hub.t[key].discard(ws)
 @app.websocket("/ws/r/{slug}/kitchen")
 async def ws_kitchen(ws: WebSocket, slug: str, token: str = ""):
-    with Session(engine) as db: r = db.exec(select(Restaurant).where(Restaurant.slug == slug)).first()
-    if not r or not verify(token, r): return await ws.close(code=1008)
+    with Session(engine) as db:
+        r = db.exec(select(Restaurant).where(Restaurant.slug == slug)).first()
+        u = token_user(token, r, db) if r else None
+        ok = bool(u) and (u.role == "owner" or is_active(r))
+    if not ok: return await ws.close(code=1008)
     await ws_loop(ws, f"k:{r.id}")
 @app.websocket("/ws/r/{slug}/track/{code}")
 async def ws_track(ws: WebSocket, slug: str, code: str): await ws_loop(ws, f"t:{code}")
@@ -859,7 +892,7 @@ def plat_extend(rid: int, b: ExtendIn, db=Depends(get_db)):
 def plat_impersonate(rid: int, db=Depends(get_db)):
     r = db.get(Restaurant, rid); u = db.exec(select(User).where(User.restaurant_id == rid, User.role == "owner")).first() if r else None
     if not r or not u: raise HTTPException(404)
-    billing.log(db, "impersonate", r.id, u.username); t = make_token(r, "owner", u.id); return {"token": t, "url": f"/r/{r.slug}/admin#imp={t}"}
+    billing.log(db, "impersonate", r.id, u.username); t = make_token(r, u); return {"token": t, "url": f"/r/{r.slug}/admin#imp={t}"}
 @app.get("/api/platform/restaurants/{rid}/export", dependencies=[Depends(platform_auth)])
 def plat_export(rid: int, db=Depends(get_db)):
     r = db.get(Restaurant, rid)
@@ -925,7 +958,7 @@ def plat_reminders(db=Depends(get_db)): return {"sent": billing.run_reminders(db
 def page_platform(): return FileResponse(ROOT / "static/platform.html")
 
 @app.get("/")
-def home(): return RedirectResponse("/r/star-kebab")
+def home(): return FileResponse(ROOT / "static/home.html")
 @app.get("/r/{slug}")
 def page_menu(slug: str): return FileResponse(ROOT / "static/index.html")
 @app.get("/r/{slug}/kitchen")

@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="theme-color" content="#170f2b">
+    <title>StarOps · Carta digital, pedidos y gestión de restaurantes</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <style>
+        .w { max-width: 1080px; margin: 0 auto; padding: 0 16px }
+        .hdr { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 20px; flex-wrap: wrap }
+        .hdr nav { display: flex; gap: 18px; align-items: center; flex-wrap: wrap }
+        .hdr nav a.l { color: var(--mut); text-decoration: none; font-weight: 800; font-size: .92rem }
+        a.btn { text-decoration: none; display: inline-block; text-align: center }
+        main.home { max-width: none; padding: 0 0 20px }
+        .hero { display: grid; gap: 28px; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); align-items: start; padding-top: 44px }
+        .hero h1 { font-size: clamp(2.1rem, 5.4vw, 3.6rem); line-height: 1.02 }
+        .hero h1 em { font-style: normal; color: var(--pist) }
+        .lead { font-size: 1.1rem; color: var(--mut); margin: 18px 0 22px; max-width: 34em }
+        .cta { display: flex; gap: 10px; flex-wrap: wrap }
+        #login { scroll-margin-top: 16px }
+        #lf { display: grid; gap: 12px; margin-top: 14px }
+        #lf input { width: 100% }
+        .hint { font-size: .82rem; color: var(--mut) }
+        .at { display: flex; justify-content: space-between; align-items: center; gap: 8px; border: 2px solid var(--pist); border-radius: 12px; padding: 7px 12px; font-size: .88rem }
+        .at button { background: none; border: 0; color: var(--mut); font-weight: 900 }
+        .home section { padding-top: 56px; scroll-margin-top: 10px }
+        .home section>h2 { font-size: 1.7rem; margin-bottom: 6px }
+        .sub { color: var(--mut); margin-bottom: 20px; max-width: 40em }
+        .g { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)) }
+        .g .card { margin: 0 }
+        .g .card p { color: var(--mut); font-size: .92rem; margin-top: 6px }
+        ol.howto { list-style: none; padding: 0; margin: 0; counter-reset: s; border-left: 2px dashed var(--line) }
+        ol.howto li { counter-increment: s; position: relative; padding: 0 0 20px 28px }
+        ol.howto li::before { content: counter(s); position: absolute; left: -15px; top: -2px; width: 28px; height: 28px; border-radius: 50%; background: var(--pist); color: #14091f; font-weight: 900; display: grid; place-items: center }
+        ol.howto p { color: var(--mut) }
+        .scroll { overflow-x: auto }
+        table.roles { width: 100%; border-collapse: collapse; min-width: 520px }
+        .roles th, .roles td { text-align: left; padding: 12px 10px; border-bottom: 1px solid var(--line); vertical-align: top }
+        .roles th { color: var(--mut); font-size: .8rem }
+        .roles code { color: var(--pist); white-space: nowrap }
+        details { border-bottom: 1px solid var(--line); padding: 14px 0 }
+        summary { cursor: pointer; font-weight: 800 }
+        details p { color: var(--mut); margin-top: 8px; max-width: 46em }
+        footer { border-top: 1px solid var(--line); margin-top: 56px; padding: 22px 16px 40px; color: var(--mut); font-size: .85rem; text-align: center }
+        footer a { color: var(--pist) }
+        @media (max-width: 800px) { .hero { grid-template-columns: minmax(0, 1fr); padding-top: 28px } .hdr nav a.l { display: none } }
+    </style>
+</head>
+
+<body>
+    <header class="w hdr">
+        <div class="brand">Star<b>Ops</b></div>
+        <nav>
+            <a class="l" href="#features" data-h="nF"></a><a class="l" href="#how" data-h="nH"></a><a class="l" href="#roles" data-h="nR"></a><a class="l" href="#plans" data-h="nP"></a>
+            <div class="lang"><button data-l="es">ES</button><button data-l="en">EN</button></div>
+            <a class="btn sm" href="#login" data-h="signin"></a>
+        </nav>
+    </header>
+    <main class="home">
+        <div class="w hero">
+            <div>
+                <h1 data-h="h1"></h1>
+                <p class="lead" data-h="lead"></p>
+                <div class="cta"><a class="btn" href="/signup" data-h="start"></a><a class="btn ghost" href="/r/star-kebab" data-h="demo"></a></div>
+            </div>
+            <div class="card" id="login">
+                <h2 data-h="signin"></h2>
+                <div id="cont" hidden style="margin-top:14px"></div>
+                <form id="lf">
+                    <div class="at" id="at" hidden><span id="atn"></span><button type="button" id="atx">✕</button></div>
+                    <div><label for="u" data-h="id"></label><input id="u" name="u" autocomplete="username" autocapitalize="none" maxlength="130" required>
+                        <p class="hint" data-h="idHint" style="margin-top:6px"></p>
+                    </div>
+                    <div><label for="p" data-i="pass"></label><input id="p" name="p" type="password" autocomplete="current-password" maxlength="100" required></div>
+                    <div id="cw" hidden><label for="c" data-i="login2fa"></label><input id="c" name="c" autocomplete="one-time-code" inputmode="numeric" maxlength="20"></div>
+                    <p class="err" id="er" role="alert"></p>
+                    <button class="btn" data-i="enter"></button>
+                    <p class="hint" data-h="forgot"></p>
+                </form>
+            </div>
+        </div>
+
+        <section class="w" id="features">
+            <h2 data-h="fT"></h2>
+            <p class="sub" data-h="fS"></p>
+            <div class="g" id="fl"></div>
+        </section>
+        <section class="w" id="how">
+            <h2 data-h="hT"></h2>
+            <p class="sub" data-h="hS"></p>
+            <ol class="howto" id="st"></ol>
+        </section>
+        <section class="w" id="roles">
+            <h2 data-h="rT"></h2>
+            <p class="sub" data-h="rS"></p>
+            <div class="scroll">
+                <table class="roles">
+                    <thead id="rh"></thead>
+                    <tbody id="rb"></tbody>
+                </table>
+            </div>
+        </section>
+        <section class="w" id="plans">
+            <h2 data-h="pT"></h2>
+            <p class="sub" data-h="pS"></p>
+            <div class="g" id="pl"></div>
+        </section>
+        <section class="w">
+            <h2 data-h="qT" style="margin-bottom:10px"></h2>
+            <div id="fq"></div>
+        </section>
+    </main>
+    <footer>StarOps · <a href="/signup" data-h="start"></a> · <a href="/pricing" data-h="nP"></a></footer>
+
+    <script src="/static/common.js"></script>
+    <script>
+        const H = {
+            es: {
+                nF: "Funciones", nH: "Cómo funciona", nR: "Roles", nP: "Precios", signin: "Iniciar sesión", start: "Crear mi restaurante", demo: "Ver una carta de ejemplo",
+                h1: "Tu restaurante, de la <em>mesa</em> a la <em>caja</em>.",
+                lead: "Carta digital con QR, pedidos en directo a cocina, avisos de mesa, cobros y cierre del día. Cada restaurante tiene su propio espacio y su propio equipo.",
+                id: "Email o ID de acceso", idHint: "Dueño: tu email. Equipo: usuario@codigo-del-restaurante.", forgot: "¿Olvidaste la contraseña? El equipo se la pide al dueño del restaurante.",
+                at: "Restaurante: ", cont: "Continuar en {r}", other: "O entra con otra cuenta:", e409: "Esa cuenta existe en más de un restaurante. Escribe email@codigo-del-restaurante.", e403: "La suscripción de este restaurante está inactiva. Avisa al dueño.", e429: "Demasiados intentos. Espera un minuto.", enet: "No se pudo conectar. Inténtalo de nuevo.",
+                fT: "Qué incluye", fS: "Funciona en el navegador del móvil, la tablet o el ordenador.",
+                f: [["Carta digital y AR", "Tus clientes escanean el QR, ven la carta en español o inglés y, en los platos con modelo 3D, los ven en realidad aumentada."],
+                ["Un QR por mesa", "El pedido llega ya asociado a la mesa. También sirve para pedidos para llevar."],
+                ["Cocina en directo", "Tickets con tiempos de preparación, aviso de pedidos nuevos o modificados e impresión en 80 mm."],
+                ["Sala", "El cliente llama al camarero o pide la cuenta desde la mesa; el plano muestra el estado de cada una."],
+                ["Cobros y recibos", "Cobro en caja en efectivo o tarjeta, propinas, recibo en PDF y envío por WhatsApp."],
+                ["Cierre de caja", "Gastos, efectivo esperado y contado, diferencia y platos más vendidos en un informe."],
+                ["Facturas simplificadas (España)", "Numeración correlativa e IVA desglosado. No incluye el envío a la AEAT (VERI*FACTU)."],
+                ["Carta y menú semanal", "Categorías, platos, combos y extras. Menú del día para cada día de la semana, si lo quieres."],
+                ["Seguridad y copias", "Verificación en dos pasos para el dueño y copias de seguridad descargables de tu restaurante."]],
+                hT: "Cómo funciona", hS: "De cero a recibir pedidos.",
+                st: [["Crea tu restaurante", "Nombre, email, contraseña y número de mesas."], ["Monta la carta", "Añade categorías, platos y precios desde el panel."], ["Da acceso a tu equipo", "Crea usuarios de cocina, caja o camarero y entrégales su ID de acceso."], ["Imprime los QR", "Colócalos en las mesas y empieza a recibir pedidos."]],
+                rT: "Un solo acceso, cada uno a su pantalla", rS: "Todos entran por esta página. Según la cuenta, se abre su pantalla dentro de su restaurante y de ningún otro.",
+                rh: ["Rol", "Entra con", "Qué hace"],
+                rb: [["Dueño", "email", "Todo: carta, mesas, equipo, caja, facturas y suscripción."], ["Caja", "usuario@restaurante", "Pedidos y cobros."], ["Camarero", "usuario@restaurante", "Avisos de mesa, plano de sala y pedidos listos."], ["Cocina", "usuario@restaurante", "Tickets y estado de preparación."]],
+                note: "Caja y camarero dependen del plan.", pT: "Precios", pS: "Empieza con la prueba gratuita.", free: "Gratis", mo: " / mes", yr: " / año", days: " días gratis", perr: "No se pudieron cargar los planes.",
+                qT: "Preguntas frecuentes",
+                q: [["¿Varios restaurantes pueden usar StarOps?", "Sí. Cada dueño crea el suyo, con su carta, mesas, equipo, pedidos y cuentas separados."], ["¿Puede un empleado entrar en otro restaurante?", "No. Su cuenta pertenece al restaurante que la creó. Si el dueño la borra o le cambia la contraseña, la sesión abierta deja de funcionar."], ["¿El cliente necesita instalar una app o registrarse?", "No. Escanea el QR, escribe su nombre y pide."], ["¿Se puede pagar online?", "Todavía no. El cliente paga en el local, en efectivo o con tarjeta."]]
+            },
+            en: {
+                nF: "Features", nH: "How it works", nR: "Roles", nP: "Pricing", signin: "Sign in", start: "Create my restaurant", demo: "See a sample menu",
+                h1: "Your restaurant, from <em>table</em> to <em>till</em>.",
+                lead: "QR digital menu, live orders to the kitchen, table calls, payments and daily closing. Every restaurant gets its own space and its own team.",
+                id: "Email or login ID", idHint: "Owner: your email. Team: username@restaurant-code.", forgot: "Forgot your password? Team members ask the restaurant owner.",
+                at: "Restaurant: ", cont: "Continue to {r}", other: "Or sign in with another account:", e409: "That account exists in more than one restaurant. Type email@restaurant-code.", e403: "This restaurant's subscription is inactive. Tell the owner.", e429: "Too many attempts. Wait a minute.", enet: "Could not connect. Please try again.",
+                fT: "What's included", fS: "Runs in the browser on phones, tablets and computers.",
+                f: [["Digital menu and AR", "Guests scan the QR, read the menu in Spanish or English and, for dishes with a 3D model, view them in augmented reality."],
+                ["A QR for every table", "Orders arrive already tied to the table. Takeaway orders work too."],
+                ["Live kitchen", "Tickets with cooking times, alerts for new or changed orders and 80 mm printing."],
+                ["Floor", "Guests call a waiter or ask for the bill from the table; the floor map shows each table's state."],
+                ["Payments and receipts", "Cash or card at the counter, tips, PDF receipt and WhatsApp sharing."],
+                ["Daily closing", "Expenses, expected and counted cash, difference and top dishes in one report."],
+                ["Simplified invoices (Spain)", "Consecutive numbering with VAT breakdown. Submission to the AEAT (VERI*FACTU) is not included."],
+                ["Menu and weekly specials", "Categories, dishes, combos and extras. An optional dish-of-the-day list for each weekday."],
+                ["Security and backups", "Two-step verification for owners and downloadable backups of your restaurant."]],
+                hT: "How it works", hS: "From zero to taking orders.",
+                st: [["Create your restaurant", "Name, email, password and number of tables."], ["Build your menu", "Add categories, dishes and prices in the panel."], ["Give your team access", "Create kitchen, cashier or waiter users and hand them their login ID."], ["Print the QR codes", "Put them on the tables and start receiving orders."]],
+                rT: "One sign-in, each person on their own screen", rS: "Everyone signs in on this page. The account opens its screen inside its own restaurant and no other.",
+                rh: ["Role", "Signs in with", "What they do"],
+                rb: [["Owner", "email", "Everything: menu, tables, team, cash, invoices and subscription."], ["Cashier", "username@restaurant", "Orders and payments."], ["Waiter", "username@restaurant", "Table calls, floor map and ready orders."], ["Kitchen", "username@restaurant", "Tickets and cooking status."]],
+                note: "Cashier and waiter depend on the plan.", pT: "Pricing", pS: "Start with the free trial.", free: "Free", mo: " / month", yr: " / year", days: " days free", perr: "Could not load the plans.",
+                qT: "Questions",
+                q: [["Can several restaurants use StarOps?", "Yes. Each owner creates their own, with separate menu, tables, team, orders and accounts."], ["Can a team member get into another restaurant?", "No. The account belongs to the restaurant that created it. If the owner deletes it or changes its password, any open session stops working."], ["Do guests need an app or an account?", "No. They scan the QR, type their name and order."], ["Can guests pay online?", "Not yet. They pay at the restaurant, in cash or by card."]]
+            }
+        };
+        const T = H[LG];
+        ap(); langBox();
+        document.querySelectorAll("[data-h]").forEach(e => e.innerHTML = T[e.dataset.h]); // textos fijos de esta pagina
+        const card = ([a, b]) => `<div class="card"><h3>${a}</h3><p>${b}</p></div>`;
+        $("#fl").innerHTML = T.f.map(card).join("");
+        $("#st").innerHTML = T.st.map(([a, b]) => `<li><h3>${a}</h3><p>${b}</p></li>`).join("");
+        $("#rh").innerHTML = `<tr>${T.rh.map(x => `<th>${x}</th>`).join("")}</tr>`;
+        $("#rb").innerHTML = T.rb.map(([a, b, c]) => `<tr><td><b>${a}</b></td><td><code>${b}</code></td><td>${c}</td></tr>`).join("") + `<tr><td colspan="3" class="hint">${T.note}</td></tr>`;
+        $("#fq").innerHTML = T.q.map(([a, b]) => `<details><summary>${a}</summary><p>${b}</p></details>`).join("");
+        fetch("/api/plans").then(r => { if (!r.ok) throw 0; return r.json() }).then(L => {
+            $("#pl").innerHTML = L.map(p => `<div class="card" style="display:grid;gap:8px;align-content:start"><h3>${esc(p.name)}</h3><div style="font-size:1.8rem;font-weight:900;color:var(--pist)">${p.price_month_cents ? eur(p.price_month_cents) + `<small class="hint">${T.mo}</small>` : T.free}</div>${p.price_year_cents ? `<div class="sm2">${eur(p.price_year_cents)}${T.yr}</div>` : ""}${p.trial_days ? `<div class="sm2">${p.trial_days}${T.days}</div>` : ""}<div class="sm2">${tr("subTablesU")}: ${p.max_tables} · ${tr("subTeamU")}: ${p.max_staff}</div><div>${Object.entries(p.features).map(([k, v]) => `<span class="pill ${v ? "p-paid" : "st-cancelled"}" style="margin:2px">${v ? "✓" : "✗"} ${tr("feat_" + k)}</span>`).join("")}</div><a class="btn" href="/signup">${T.start}</a></div>`).join("")
+        }).catch(() => $("#pl").innerHTML = `<p class="mut">${T.perr}</p>`);
+
+        // ---- acceso unico ----
+        let AT = new URLSearchParams(location.search).get("r") || "";
+        if (AT) { $("#at").hidden = false; $("#atn").textContent = T.at + AT; $("[data-h=idHint]").textContent = LG == "en" ? "Your username or email." : "Tu usuario o email." }
+        $("#atx").onclick = () => { AT = ""; $("#at").hidden = true; $("[data-h=idHint]").textContent = T.idHint };
+        try { // sesion abierta en este navegador: boton para volver, sin redirigir solo
+            const s = JSON.parse(localStorage.getItem("last")), tk = localStorage.getItem("tok-" + s.slug);
+            const exp = JSON.parse(atob(tk.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).exp;
+            if (exp * 1000 > Date.now() && /^\/r\/[a-z0-9-]+\/(admin|waiter|kitchen)$/.test(s.url) && (!AT || AT == s.slug)) {
+                $("#cont").hidden = false; $("#cont").innerHTML = `<a class="btn" style="display:block" href="${s.url}">${esc(T.cont.replace("{r}", s.name))}</a><p class="hint" style="margin-top:12px">${T.other}</p>`
+            }
+        } catch (e) { }
+        $("#lf").onsubmit = async e => {
+            e.preventDefault(); const f = e.target, er = $("#er"), b = f.querySelector("button.btn"); er.textContent = ""; b.disabled = true;
+            try {
+                const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: f.u.value, password: f.p.value, code: f.c.value, restaurant: AT }) });
+                const d = await r.json();
+                if (r.ok) { localStorage.setItem("tok-" + d.slug, d.token); localStorage.setItem("last", JSON.stringify({ slug: d.slug, name: d.restaurant, url: d.url })); location.href = d.url; return }
+                if (d.detail == "2fa_required" || d.detail == "2fa_invalid") { $("#cw").hidden = false; f.c.focus(); er.textContent = d.detail == "2fa_invalid" ? tr("tfBad") : "" }
+                else er.textContent = r.status == 409 ? T.e409 : r.status == 403 ? T.e403 : r.status == 429 ? T.e429 : tr("badlogin")
+            } catch (x) { er.textContent = T.enet }
+            b.disabled = false
+        };
+        if (location.hash == "#login") { $("#login").scrollIntoView(); $("#u").focus({ preventScroll: true }) }
+    </script>
+</body>
+
+</html>

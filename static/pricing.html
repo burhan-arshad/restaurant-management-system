@@ -1,7 +1,30 @@
-<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#170f2b"><title>StarOps · Planes</title><link rel="stylesheet" href="/static/style.css"></head><body>
-<div class="top" style="max-width:900px"><div class="brand">Star<b>Ops</b><small>CARTA DIGITAL Y PEDIDOS</small></div><div class="lang"><button data-l="es">ES</button><button data-l="en">EN</button></div></div>
-<main style="max-width:900px;padding-bottom:50px"><h1 id="h" style="font-size:1.8rem;margin:6px 0 4px"></h1><p class="mut" id="s" style="margin-bottom:16px"></p><div class="grid" id="pl" style="display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))"></div></main>
-<script src="/static/common.js"></script><script>
-ap();langBox();$("#h").textContent=LG=="en"?"Simple pricing":"Planes y precios";$("#s").textContent=LG=="en"?"Start with a free trial. Change or cancel any time.":"Empieza con una prueba gratuita. Cambia o cancela cuando quieras.";
-fetch("/api/plans").then(r=>r.json()).then(L=>{$("#pl").innerHTML=L.map(p=>`<div class="card" style="display:grid;gap:8px"><h3>${esc(p.name)}</h3><p class="mut" style="font-size:.88rem">${esc(p.description)}</p><div style="font-size:1.8rem;font-weight:900;color:var(--pist)">${p.price_month_cents?eur(p.price_month_cents):(LG=="en"?"Free":"Gratis")}<small style="font-size:.8rem;color:var(--mut)">${p.price_month_cents?(LG=="en"?" / month":" / mes"):""}</small></div>${p.price_year_cents?`<div class="sm2">${eur(p.price_year_cents)} ${LG=="en"?"/ year":"/ año"}</div>`:""}${p.trial_days?`<div class="sm2">${p.trial_days} ${LG=="en"?"days free":"días gratis"}</div>`:""}<div class="sm2">${tr("subTablesU")}: ${p.max_tables} · ${tr("subTeamU")}: ${p.max_staff}</div><div>${Object.entries(p.features).map(([k,v])=>`<span class="pill ${v?"p-paid":"st-cancelled"}" style="margin:2px">${v?"✓":"✗"} ${tr("feat_"+k)}</span>`).join("")}</div><a class="btn" style="text-align:center;text-decoration:none" href="/signup">${LG=="en"?"Start free trial":"Empezar prueba gratis"}</a></div>`).join("")});
-</script></body></html>
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="theme-color" content="#170f2b">
+    <title>StarOps · Planes</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+    <div class="top" style="max-width:900px">
+        <div class="brand">Star<b>Ops</b><small>CARTA DIGITAL Y PEDIDOS</small></div>
+        <div class="lang"><button data-l="es">ES</button><button data-l="en">EN</button></div>
+    </div>
+    <main style="max-width:900px;padding-bottom:50px">
+        <h1 id="h" style="font-size:1.8rem;margin:6px 0 4px"></h1>
+        <p class="mut" id="s" style="margin-bottom:16px"></p>
+        <div class="grid" id="pl"
+            style="display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))"></div>
+    </main>
+    <script src="/static/common.js"></script>
+    <script>
+        ap(); langBox(); $("#h").textContent = LG == "en" ? "Simple pricing" : "Planes y precios"; $("#s").textContent = LG == "en" ? "Start with a free trial. Change or cancel any time." : "Empieza con una prueba gratuita. Cambia o cancela cuando quieras.";
+        fetch("/api/plans").then(r => r.json()).then(L => { $("#pl").innerHTML = L.map(p => `<div class="card" style="display:grid;gap:8px"><h3>${esc(p.name)}</h3><p class="mut" style="font-size:.88rem">${esc(p.description)}</p><div style="font-size:1.8rem;font-weight:900;color:var(--pist)">${p.price_month_cents ? eur(p.price_month_cents) : (LG == "en" ? "Free" : "Gratis")}<small style="font-size:.8rem;color:var(--mut)">${p.price_month_cents ? (LG == "en" ? " / month" : " / mes") : ""}</small></div>${p.price_year_cents ? `<div class="sm2">${eur(p.price_year_cents)} ${LG == "en" ? "/ year" : "/ año"}</div>` : ""}${p.trial_days ? `<div class="sm2">${p.trial_days} ${LG == "en" ? "days free" : "días gratis"}</div>` : ""}<div class="sm2">${tr("subTablesU")}: ${p.max_tables} · ${tr("subTeamU")}: ${p.max_staff}</div><div>${Object.entries(p.features).map(([k, v]) => `<span class="pill ${v ? "p-paid" : "st-cancelled"}" style="margin:2px">${v ? "✓" : "✗"} ${tr("feat_" + k)}</span>`).join("")}</div><a class="btn" style="text-align:center;text-decoration:none" href="/signup">${LG == "en" ? "Start free trial" : "Empezar prueba gratis"}</a></div>`).join("") });
+    </script>
+</body>
+
+</html>

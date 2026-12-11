@@ -5,11 +5,12 @@ FastAPI + SQLModel + vanilla JS (no build step). Multi-tenant ready (`/r/<slug>`
 ## Screens
 | URL | Who | What |
 |---|---|---|
+| `/` | Everyone | Home page: what the app does, pricing and the **single sign-in** for all roles |
 | `/r/star-kebab` | Customers | Digital menu, AR view, cart, order, live order tracking. QR per table: `/r/star-kebab?t=5` |
 | `/r/star-kebab/kitchen` | Kitchen / cashier | Live tickets (polls every 4 s), status buttons, mark as paid, beep on new order |
 | `/r/star-kebab/admin` | Owner | Today's sales, add/edit/hide dishes and categories |
 
-Dev logins (change them!): `owner / admin123` and `cocina / cocina123`. Interactive API docs: `/docs`.
+Dev logins on `/` (change them!): `owner@star-kebab / admin123` and `cocina@star-kebab / cocina123`. Interactive API docs: `/docs`.
 
 ## Run locally (Windows)
 ```
@@ -89,6 +90,13 @@ Generate secrets: `python -c "import secrets;print(secrets.token_urlsafe(32))"` 
 
 ## v1.0 — weekly menu (optional)
 Off by default. In *Admin → Menu → Weekly menu (optional)* the owner switches it on and, for each day of the week, picks the dishes of that day (from the existing menu; one day can be copied to all). Customers who scan a QR code get **"Today's menu"** at the top (and as the first chip), then the **full menu** exactly as before, plus a collapsible *"See the whole week's menu"* list (today highlighted; tapping a dish opens it). Switching it off hides it but keeps the data. "Today" is the restaurant's day (`RESTAURANT_TZ`, default `Europe/Madrid`), not the customer's phone clock. It is a plan feature (`weekly_menu`; Basic sample plan has it off) and is included in backups/restores. The weekly menu only *highlights* dishes: it does not hide or block the rest of the menu and does not change prices.
+
+## v1.1 — home page and single sign-in
+**One door.** Everyone signs in at `https://your-domain/`. The server finds the account, then opens the screen for its role: owner/cashier → `/r/<slug>/admin`, waiter → `/r/<slug>/waiter`, kitchen → `/r/<slug>/kitchen`. A role page opened without a session sends the visitor to `/?r=<slug>`, where the plain username is enough.
+**Login IDs.** Owners use their email. Team members use `username@restaurant-code` (e.g. `cocina@star-kebab`), so two restaurants can both have a `cocina` without any mix-up. The owner sees every ID in *Admin → Team*. New team usernames cannot contain `@`; an older account that has one signs in as `username@restaurant-code` too.
+**Isolation.** Each account belongs to one restaurant. On every request the server checks in the database that the user still exists in that restaurant, with the same role and password: deleting a team member or resetting the password ends their session at once. Team members of an inactive subscription are blocked even with an open session.
+**Upgrading:** no database migration. Everyone has to sign in once again (old session tokens are no longer accepted). The old `/api/r/<slug>/login` endpoint still works.
+One owner email = one restaurant (as before).
 
 ## Tests
 `pytest -q` — covers ordering, server-side prices, roles, availability and tenant checks.

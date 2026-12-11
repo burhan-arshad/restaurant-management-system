@@ -1,7 +1,71 @@
-<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ticket</title>
-<style>@page{size:80mm auto;margin:3mm}body{font:15px/1.35 "Courier New",monospace;color:#000;background:#fff;width:72mm;margin:0 auto}h1{font-size:34px;margin:4px 0;text-align:center}.c{text-align:center}hr{border:0;border-top:2px dashed #000}li{list-style:none;margin:6px 0;font-weight:700;font-size:17px}small{display:block;font-weight:400;font-size:14px}ul{padding:0;margin:0}</style></head><body><div id="t"></div>
-<script src="/static/common.js"></script><script>
-(async()=>{const q=new URLSearchParams(location.search);try{const[o,m]=await Promise.all([api("/staff/orders/"+q.get("id"),{},1),api("/menu")]);
-$("#t").innerHTML=`<div class="c"><b>${esc(m.restaurant.name.toUpperCase())}</b></div><h1>#${o.number}</h1><div class="c">${o.channel=="table"?tr("tkTable")+" "+esc(o.table_no||"?"):tr("tkTake")}${o.customer_name?" · "+esc(o.customer_name):""}</div><hr><ul>${o.lines.map(l=>`<li>${l.qty}× ${esc(ln(l))}${l.options.length?`<small>+ ${lo(l).map(esc).join(", ")}</small>`:""}</li>`).join("")}</ul>${o.note?`<hr><b>${tr("tkNote")}: ${esc(o.note)}</b>`:""}<hr><div class="c">${new Date(o.created_at+"Z").toLocaleTimeString(LG=="en"?"en-GB":"es-ES",{hour:"2-digit",minute:"2-digit"})} · ${(o.total_cents/100).toFixed(2)} € · ${o.paid?tr("tkPaid"):tr("tkUnpaid")}</div>`;
-if(q.get("print"))setTimeout(()=>print(),300)}catch(e){$("#t").textContent=tr("tkNo")}})();
-</script></body></html>
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Ticket</title>
+    <style>
+        @page {
+            size: 80mm auto;
+            margin: 3mm
+        }
+
+        body {
+            font: 15px/1.35 "Courier New", monospace;
+            color: #000;
+            background: #fff;
+            width: 72mm;
+            margin: 0 auto
+        }
+
+        h1 {
+            font-size: 34px;
+            margin: 4px 0;
+            text-align: center
+        }
+
+        .c {
+            text-align: center
+        }
+
+        hr {
+            border: 0;
+            border-top: 2px dashed #000
+        }
+
+        li {
+            list-style: none;
+            margin: 6px 0;
+            font-weight: 700;
+            font-size: 17px
+        }
+
+        small {
+            display: block;
+            font-weight: 400;
+            font-size: 14px
+        }
+
+        ul {
+            padding: 0;
+            margin: 0
+        }
+    </style>
+</head>
+
+<body>
+    <div id="t"></div>
+    <script src="/static/common.js"></script>
+    <script>
+        (async () => {
+            const q = new URLSearchParams(location.search); try {
+                const [o, m] = await Promise.all([api("/staff/orders/" + q.get("id"), {}, 1), api("/menu")]);
+                $("#t").innerHTML = `<div class="c"><b>${esc(m.restaurant.name.toUpperCase())}</b></div><h1>#${o.number}</h1><div class="c">${o.channel == "table" ? tr("tkTable") + " " + esc(o.table_no || "?") : tr("tkTake")}${o.customer_name ? " · " + esc(o.customer_name) : ""}</div><hr><ul>${o.lines.map(l => `<li>${l.qty}× ${esc(ln(l))}${l.options.length ? `<small>+ ${lo(l).map(esc).join(", ")}</small>` : ""}</li>`).join("")}</ul>${o.note ? `<hr><b>${tr("tkNote")}: ${esc(o.note)}</b>` : ""}<hr><div class="c">${new Date(o.created_at + "Z").toLocaleTimeString(LG == "en" ? "en-GB" : "es-ES", { hour: "2-digit", minute: "2-digit" })} · ${(o.total_cents / 100).toFixed(2)} € · ${o.paid ? tr("tkPaid") : tr("tkUnpaid")}</div>`;
+                if (q.get("print")) setTimeout(() => print(), 300)
+            } catch (e) { $("#t").textContent = tr("tkNo") }
+        })();
+    </script>
+</body>
+
+</html>

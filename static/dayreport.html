@@ -1,16 +1,123 @@
-<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Closing</title><link rel="stylesheet" href="/static/style.css">
-<style>body{background:#ece7f5;color:#111}.bar{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;max-width:640px;margin:14px auto}.bar .btn{font-size:.85rem;padding:10px 14px;text-decoration:none;color:#14091f}.bar .btn.ghost{color:#14091f;border-color:#14091f66}.bar .lang{margin-left:auto}
-.paper{background:#fff;max-width:640px;margin:0 auto 30px;padding:26px 24px;font:14px/1.45 system-ui,sans-serif;box-shadow:0 6px 24px #0003}.paper h1{font:900 24px Georgia,serif;text-align:center;margin:0}.c{text-align:center}.r{display:flex;justify-content:space-between;gap:10px;padding:3px 0}.paper hr{border:0;border-top:1px solid #ccc;margin:12px 0}.b{font-weight:900}.sm{color:#555;font-size:12px}
-@media print{body{background:#fff}.bar{display:none}.paper{box-shadow:none;margin:0;max-width:none}}</style></head><body>
-<div class="bar"><button class="btn" id="pr"></button><a class="btn ghost" id="pdf"></a><a class="btn ghost" id="wa" target="_blank" rel="noopener"></a><div class="lang"><button data-l="es">ES</button><button data-l="en">EN</button></div></div><div class="paper" id="p"></div>
-<script src="/static/common.js"></script><script>
-langBox();const CODE=location.pathname.split("/")[4];
-(async()=>{try{const j=await api("/day-report/"+CODE),e=eur,row=(a,b,bd)=>`<div class="r ${bd?"b":""}"><span>${a}</span><span>${b}</span></div>`,dt=d=>new Date(d+"Z").toLocaleString(LG=="en"?"en-GB":"es-ES",{dateStyle:"short",timeStyle:"short"});
-$("#pr").textContent=tr("rcPrint");$("#pdf").textContent=tr("rcPdf");$("#wa").textContent=tr("rcWa");$("#pr").onclick=()=>print();$("#pdf").href=`/r/${SLUG}/day/${CODE}.pdf?lang=${LG}&dl=1`;
-const txt=tr("waMsgDay").replace("{d}",j.closed_at.slice(0,10)).replace("{r}",j.restaurant.name).replace("{c}",e(j.collected_cents)).replace("{e}",e(j.expenses_cents)).replace("{n}",e(j.net_cents));$("#wa").href="https://wa.me/?text="+encodeURIComponent(txt+"\n"+location.origin+location.pathname+"?lang="+LG);
-$("#p").innerHTML=`<h1>${esc(j.restaurant.name)}</h1><div class="c b" style="margin-top:4px">${tr("dRepT")}</div><div class="c sm">${tr("dPer")}: ${dt(j.opened_at)} → ${dt(j.closed_at)}</div><hr>
-${row(tr("dOrders"),j.orders)}${row(tr("dCanc"),j.cancelled)}${row(tr("k2"),e(j.sales_cents))}${row(tr("k4"),e(j.tips_cents))}${row(tr("dCashC"),e(j.cash_cents))}${row(tr("dCardC"),e(j.card_cents))}${row(tr("dTotCol"),e(j.collected_cents),1)}${row(tr("dExp"),e(j.expenses_cents))}${row(tr("dNet"),e(j.net_cents),1)}<hr>
-${row(tr("dOpening"),e(j.opening_cash_cents))}${row(tr("dExpected"),e(j.expected_cash_cents))}${row(tr("dCounted").replace(" (€)",""),j.counted_cash_cents==null?"-":e(j.counted_cash_cents))}${row(tr("dDiff"),j.difference_cents==null?"-":e(j.difference_cents),1)}
-${j.expenses.length?`<hr><div class="b">${tr("dExp")}</div>${j.expenses.map(x=>row(esc(x.description),e(x.amount_cents))).join("")}`:""}${j.unpaid.length?`<hr><div class="b">${tr("dUnpL")}</div>${j.unpaid.map(u=>row(`#${u.number} ${esc(u.where)} ${esc(u.name)}`,e(u.amount_cents))).join("")}`:""}${j.top.length?`<hr><div class="b">${tr("dTop")}</div>${j.top.map(t=>row(esc(t[0]),t[1]+"×")).join("")}`:""}${j.notes?`<hr><div class="sm">${esc(j.notes)}</div>`:""}<hr><div class="c sm">${tr("dRepDoc")}</div>`;
-ap();if(new URLSearchParams(location.search).get("print"))setTimeout(()=>print(),400)}catch(x){$("#p").innerHTML=`<div class="c">${tr("rcNo")}</div>`}})();
-</script></body></html>
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Closing</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <style>
+        body {
+            background: #ece7f5;
+            color: #111
+        }
+
+        .bar {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            justify-content: center;
+            max-width: 640px;
+            margin: 14px auto
+        }
+
+        .bar .btn {
+            font-size: .85rem;
+            padding: 10px 14px;
+            text-decoration: none;
+            color: #14091f
+        }
+
+        .bar .btn.ghost {
+            color: #14091f;
+            border-color: #14091f66
+        }
+
+        .bar .lang {
+            margin-left: auto
+        }
+
+        .paper {
+            background: #fff;
+            max-width: 640px;
+            margin: 0 auto 30px;
+            padding: 26px 24px;
+            font: 14px/1.45 system-ui, sans-serif;
+            box-shadow: 0 6px 24px #0003
+        }
+
+        .paper h1 {
+            font: 900 24px Georgia, serif;
+            text-align: center;
+            margin: 0
+        }
+
+        .c {
+            text-align: center
+        }
+
+        .r {
+            display: flex;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 3px 0
+        }
+
+        .paper hr {
+            border: 0;
+            border-top: 1px solid #ccc;
+            margin: 12px 0
+        }
+
+        .b {
+            font-weight: 900
+        }
+
+        .sm {
+            color: #555;
+            font-size: 12px
+        }
+
+        @media print {
+            body {
+                background: #fff
+            }
+
+            .bar {
+                display: none
+            }
+
+            .paper {
+                box-shadow: none;
+                margin: 0;
+                max-width: none
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="bar"><button class="btn" id="pr"></button><a class="btn ghost" id="pdf"></a><a class="btn ghost" id="wa"
+            target="_blank" rel="noopener"></a>
+        <div class="lang"><button data-l="es">ES</button><button data-l="en">EN</button></div>
+    </div>
+    <div class="paper" id="p"></div>
+    <script src="/static/common.js"></script>
+    <script>
+        langBox(); const CODE = location.pathname.split("/")[4];
+        (async () => {
+            try {
+                const j = await api("/day-report/" + CODE), e = eur, row = (a, b, bd) => `<div class="r ${bd ? "b" : ""}"><span>${a}</span><span>${b}</span></div>`, dt = d => new Date(d + "Z").toLocaleString(LG == "en" ? "en-GB" : "es-ES", { dateStyle: "short", timeStyle: "short" });
+                $("#pr").textContent = tr("rcPrint"); $("#pdf").textContent = tr("rcPdf"); $("#wa").textContent = tr("rcWa"); $("#pr").onclick = () => print(); $("#pdf").href = `/r/${SLUG}/day/${CODE}.pdf?lang=${LG}&dl=1`;
+                const txt = tr("waMsgDay").replace("{d}", j.closed_at.slice(0, 10)).replace("{r}", j.restaurant.name).replace("{c}", e(j.collected_cents)).replace("{e}", e(j.expenses_cents)).replace("{n}", e(j.net_cents)); $("#wa").href = "https://wa.me/?text=" + encodeURIComponent(txt + "\n" + location.origin + location.pathname + "?lang=" + LG);
+                $("#p").innerHTML = `<h1>${esc(j.restaurant.name)}</h1><div class="c b" style="margin-top:4px">${tr("dRepT")}</div><div class="c sm">${tr("dPer")}: ${dt(j.opened_at)} → ${dt(j.closed_at)}</div><hr>
+${row(tr("dOrders"), j.orders)}${row(tr("dCanc"), j.cancelled)}${row(tr("k2"), e(j.sales_cents))}${row(tr("k4"), e(j.tips_cents))}${row(tr("dCashC"), e(j.cash_cents))}${row(tr("dCardC"), e(j.card_cents))}${row(tr("dTotCol"), e(j.collected_cents), 1)}${row(tr("dExp"), e(j.expenses_cents))}${row(tr("dNet"), e(j.net_cents), 1)}<hr>
+${row(tr("dOpening"), e(j.opening_cash_cents))}${row(tr("dExpected"), e(j.expected_cash_cents))}${row(tr("dCounted").replace(" (€)", ""), j.counted_cash_cents == null ? "-" : e(j.counted_cash_cents))}${row(tr("dDiff"), j.difference_cents == null ? "-" : e(j.difference_cents), 1)}
+${j.expenses.length ? `<hr><div class="b">${tr("dExp")}</div>${j.expenses.map(x => row(esc(x.description), e(x.amount_cents))).join("")}` : ""}${j.unpaid.length ? `<hr><div class="b">${tr("dUnpL")}</div>${j.unpaid.map(u => row(`#${u.number} ${esc(u.where)} ${esc(u.name)}`, e(u.amount_cents))).join("")}` : ""}${j.top.length ? `<hr><div class="b">${tr("dTop")}</div>${j.top.map(t => row(esc(t[0]), t[1] + "×")).join("")}` : ""}${j.notes ? `<hr><div class="sm">${esc(j.notes)}</div>` : ""}<hr><div class="c sm">${tr("dRepDoc")}</div>`;
+                ap(); if (new URLSearchParams(location.search).get("print")) setTimeout(() => print(), 400)
+            } catch (x) { $("#p").innerHTML = `<div class="c">${tr("rcNo")}</div>` }
+        })();
+    </script>
+</body>
+
+</html>

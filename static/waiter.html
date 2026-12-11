@@ -1,18 +1,48 @@
-<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#170f2b"><title>Floor</title><link rel="stylesheet" href="/static/style.css"></head><body>
-<div class="top"><div class="brand"><span data-i="wBrand"></span><br><b>Live</b><small id="rn"></small></div><div style="display:grid;gap:8px;justify-items:end"><div class="lang"><button data-l="es">ES</button><button data-l="en">EN</button></div><button class="btn ghost sm" id="out" hidden data-i="logout"></button></div></div>
-<div id="login" hidden></div><main id="app" hidden style="padding-bottom:40px"><div id="al"></div><h2 data-i="floorH" style="margin-bottom:6px"></h2><div class="floor" id="floor"></div><h2 data-i="wReady" style="margin:18px 0 10px"></h2><div id="rd"></div></main><script src="/static/common.js"></script>
-<script>
-ap();langBox();
-let OS=[],AL=[],TB=[],seen=null,stop;const AR={help:"alHelp",bill:"alBill",other:"alOther"},mins=d=>Math.max(0,Math.round((Date.now()-new Date(d+"Z"))/60000));
-function beep(){try{const x=new AudioContext(),o=x.createOscillator();o.connect(x.destination);o.frequency.value=660;o.start();setTimeout(()=>o.stop(),300)}catch(e){}}
-function draw(){$("#al").innerHTML=AL.length?`<div class="card" style="border-color:var(--tom);margin-bottom:14px"><h3 style="margin-bottom:8px">${tr("alH")}</h3>${AL.map(a=>`<div class="li"><span style="font-size:1.1rem"><b>${tr("tbl")} ${esc(a.table_no)}</b> · ${tr(AR[a.reason])} · ${mins(a.created_at)} min</span><button class="btn" data-al="${a.id}">${tr("alDone")}</button></div>`).join("")}</div>`:"";
- const rank={new:3,preparing:2,ready:1},g={};OS.forEach(o=>{if(o.channel=="table")(g[o.table_no]=g[o.table_no]||[]).push(o)});
- $("#floor").innerHTML=TB.map(n=>{const L=g[n]||[],top=L.reduce((a,o)=>rank[o.status]>(rank[a]??-1)?o.status:a,null);return `<div class="tile ${L.length?top:"free"} ${AL.some(a=>String(a.table_no)==String(n))?"alert":""}"><b>${n}</b><small>${L.length?tr("st_"+top):tr("free")}</small></div>`}).join("");
- const R=OS.filter(o=>o.status=="ready");$("#rd").innerHTML=R.map(o=>`<div class="card oc"><div class="h"><span class="n">#${o.number}</span><span class="pill st-ready">${tr("st_ready")}</span><span class="mut">${o.channel=="table"?tr("tbl")+" "+esc(o.table_no):tr("take")} · ${esc(o.customer_name)}</span></div><ul>${o.lines.map(l=>`<li>${l.qty}× ${esc(ln(l))}</li>`).join("")}</ul><button class="btn" data-id="${o.id}">${tr("bDone")}</button></div>`).join("")||`<div class="empty">${tr("kEmpty")}</div>`}
-async function load(){try{[OS,AL]=await Promise.all([api("/staff/orders",{},1),api("/staff/alerts",{},1)]);if(seen&&AL.some(a=>!seen.has(a.id)))beep();seen=new Set(AL.map(a=>a.id));draw()}catch(e){if(e.status==401||e.status==403)start()}}
-document.addEventListener("click",async e=>{const b=e.target.closest("button");if(!b)return;if(b.dataset.al){await api(`/staff/alerts/${b.dataset.al}/resolve`,{method:"POST"},1);load()}else if(b.dataset.id){await api("/staff/orders/"+b.dataset.id,{method:"PATCH",body:{status:"done"}},1);load()}});
-async function run(){$("#app").hidden=false;$("#out").hidden=false;try{TB=(await api("/tables")).tables;$("#rn").textContent=(await api("/menu")).restaurant.name}catch(e){}load();stop=live(`/ws/r/${SLUG}/kitchen?token=${localStorage.getItem("tok-"+SLUG)}`,load);setInterval(load,30000)}
-function start(){stop&&stop();$("#app").hidden=true;$("#out").hidden=true;loginUI($("#login"),run,tr("wBrand"))}
-$("#out").onclick=()=>{localStorage.removeItem("tok-"+SLUG);location.reload()};
-localStorage.getItem("tok-"+SLUG)?run():start();
-</script></body></html>
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="theme-color" content="#170f2b">
+    <title>Floor</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+    <div class="top">
+        <div class="brand"><span data-i="wBrand"></span><br><b>Live</b><small id="rn"></small></div>
+        <div style="display:grid;gap:8px;justify-items:end">
+            <div class="lang"><button data-l="es">ES</button><button data-l="en">EN</button></div><button
+                class="btn ghost sm" id="out" hidden data-i="logout"></button>
+        </div>
+    </div>
+    <div id="login" hidden></div>
+    <main id="app" hidden style="padding-bottom:40px">
+        <div id="al"></div>
+        <h2 data-i="floorH" style="margin-bottom:6px"></h2>
+        <div class="floor" id="floor"></div>
+        <h2 data-i="wReady" style="margin:18px 0 10px"></h2>
+        <div id="rd"></div>
+    </main>
+    <script src="/static/common.js"></script>
+    <script>
+        ap(); langBox();
+        let OS = [], AL = [], TB = [], seen = null, stop; const AR = { help: "alHelp", bill: "alBill", other: "alOther" }, mins = d => Math.max(0, Math.round((Date.now() - new Date(d + "Z")) / 60000));
+        function beep() { try { const x = new AudioContext(), o = x.createOscillator(); o.connect(x.destination); o.frequency.value = 660; o.start(); setTimeout(() => o.stop(), 300) } catch (e) { } }
+        function draw() {
+            $("#al").innerHTML = AL.length ? `<div class="card" style="border-color:var(--tom);margin-bottom:14px"><h3 style="margin-bottom:8px">${tr("alH")}</h3>${AL.map(a => `<div class="li"><span style="font-size:1.1rem"><b>${tr("tbl")} ${esc(a.table_no)}</b> · ${tr(AR[a.reason])} · ${mins(a.created_at)} min</span><button class="btn" data-al="${a.id}">${tr("alDone")}</button></div>`).join("")}</div>` : "";
+            const rank = { new: 3, preparing: 2, ready: 1 }, g = {}; OS.forEach(o => { if (o.channel == "table") (g[o.table_no] = g[o.table_no] || []).push(o) });
+            $("#floor").innerHTML = TB.map(n => { const L = g[n] || [], top = L.reduce((a, o) => rank[o.status] > (rank[a] ?? -1) ? o.status : a, null); return `<div class="tile ${L.length ? top : "free"} ${AL.some(a => String(a.table_no) == String(n)) ? "alert" : ""}"><b>${n}</b><small>${L.length ? tr("st_" + top) : tr("free")}</small></div>` }).join("");
+            const R = OS.filter(o => o.status == "ready"); $("#rd").innerHTML = R.map(o => `<div class="card oc"><div class="h"><span class="n">#${o.number}</span><span class="pill st-ready">${tr("st_ready")}</span><span class="mut">${o.channel == "table" ? tr("tbl") + " " + esc(o.table_no) : tr("take")} · ${esc(o.customer_name)}</span></div><ul>${o.lines.map(l => `<li>${l.qty}× ${esc(ln(l))}</li>`).join("")}</ul><button class="btn" data-id="${o.id}">${tr("bDone")}</button></div>`).join("") || `<div class="empty">${tr("kEmpty")}</div>`
+        }
+        async function load() { try { [OS, AL] = await Promise.all([api("/staff/orders", {}, 1), api("/staff/alerts", {}, 1)]); if (seen && AL.some(a => !seen.has(a.id))) beep(); seen = new Set(AL.map(a => a.id)); draw() } catch (e) { if (e.status == 401 || e.status == 403) start() } }
+        document.addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return; if (b.dataset.al) { await api(`/staff/alerts/${b.dataset.al}/resolve`, { method: "POST" }, 1); load() } else if (b.dataset.id) { await api("/staff/orders/" + b.dataset.id, { method: "PATCH", body: { status: "done" } }, 1); load() } });
+        async function run() { $("#app").hidden = false; $("#out").hidden = false; try { TB = (await api("/tables")).tables; $("#rn").textContent = (await api("/menu")).restaurant.name } catch (e) { } load(); stop = live(`/ws/r/${SLUG}/kitchen?token=${localStorage.getItem("tok-" + SLUG)}`, load); setInterval(load, 30000) }
+        function start() { stop && stop(); $("#app").hidden = true; $("#out").hidden = true; loginUI() }
+        $("#out").onclick = () => { localStorage.removeItem("tok-" + SLUG); location.reload() };
+        localStorage.getItem("tok-" + SLUG) ? run() : start();
+    </script>
+</body>
+
+</html>
