@@ -27,6 +27,8 @@
                 </div>
                 <div><label data-i="suC"></label><input name="c" maxlength="60" required></div>
                 <div><label data-i="suPh"></label><input name="ph" type="tel" maxlength="30" required></div>
+                <div><label data-i="suCur"></label><select name="cur" id="cur" required></select></div>
+                <div><label data-i="suTz"></label><select name="tz" id="tz" required></select></div>
                 <div><label data-i="suCity"></label><input name="city" maxlength="60"></div>
                 <div><label data-i="suAg"></label><input name="ag" maxlength="20" autocapitalize="characters"></div>
                 <p class="err" id="er"></p><button class="btn" data-i="suB"></button>
@@ -37,10 +39,10 @@
     </main>
     <script src="/static/common.js"></script>
     <script>
-        ap(); langBox();
+        ap(); langBox(); $("#cur").innerHTML = curOptions(TZ_CUR[myTZ()] || ""); $("#tz").innerHTML = tzOptions(myTZ());
         $("#f").onsubmit = async e => {
             e.preventDefault(); const f = e.target, er = $("#er"); er.textContent = "";
-            const r = await fetch("/api/signup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ restaurant_name: f.n.value, email: f.e.value, password: f.p.value, tables: +f.t.value, contact_name: f.c.value, phone: f.ph.value, city: f.city.value, agent_code: f.ag.value }) });
+            const r = await fetch("/api/signup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ restaurant_name: f.n.value, email: f.e.value, password: f.p.value, tables: +f.t.value, contact_name: f.c.value, phone: f.ph.value, city: f.city.value, currency: f.cur.value, timezone: f.tz.value, agent_code: f.ag.value }) });
             if (r.ok) return f.closest(".card").innerHTML = `<h2>${esc(tr("suDoneH"))}</h2><p style="margin:10px 0 16px">${esc(tr("suDone"))}</p><a class="btn" style="text-decoration:none;display:inline-block" href="/">${esc(tr("suHome"))}</a>`;
             const d = await r.json().catch(() => ({})); er.textContent = d.detail == "agent_code" ? tr("suAgBad") : r.status == 409 ? tr("su409") : r.status == 429 ? tr("su429") : tr("su422")
         };

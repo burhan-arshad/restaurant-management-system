@@ -3,16 +3,17 @@ import collections, csv, io, json, os, re, secrets, shutil, tempfile, unicodedat
 from datetime import datetime, timedelta
 from pathlib import Path
 import jwt, segno
+from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import text, update
 from sqlmodel import Session, select, func
 from starlette.background import BackgroundTask
-from . import billing, storage, twofa, backup as bk
+from . import billing, storage, twofa, mailer, backup as bk
 from .db import engine, get_db
 from .models import (Restaurant, User, Category, Item, OptionGroup, Option, DiningTable, Order, OrderLine, BusinessDay, Expense, TableAlert,
-                     Invoice, WeeklyMenuItem, Plan, SubPayment, PlatformLog, PlatformAccount, PaymentProof, now)
+                     Invoice, WeeklyMenuItem, Plan, SubPayment, PlatformLog, PlatformAccount, PaymentProof, Setting, Org, now)
 from .security import SECRET, hp, vp, pw_mark, temp_password, limit, check_lock, failed, client_ip, csv_safe, make_token
 
 router = APIRouter()
@@ -33,16 +34,19 @@ def ensure_admin(db):
 def email_taken(db, email):
     return bool(db.exec(select(User).where(func.lower(User.username) == email)).first()
                 or db.exec(select(PlatformAccount).where(PlatformAccount.email == email)).first())
-def new_restaurant(db, name, email, password_hash, tables, agent_id=None, contact="", phone="", city=""):
+def new_restaurant(db, name, email, password_hash, tables, agent_id=None, contact="", phone="", city="", currency="USD", timezone="UTC"):
     """Crea un restaurante SIEMPRE pendiente de aprobacion."""
     email = email.strip().lower()
     if email_taken(db, email): raise HTTPException(409, "Este email ya tiene una cuenta")
+    if currency not in CURRENCIES: raise HTTPException(422, "currency")
+    try: ZoneInfo(timezone)
+    except Exception: raise HTTPException(422, "timezone")
     base = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", name.lower()).encode("ascii", "ignore").decode()).strip("-")[:30] or "restaurante"
     slug, n = base, 1
     while db.exec(select(Restaurant).where(Restaurant.slug == slug)).first(): n += 1; slug = f"{base}-{n}"
     tp = billing.plan_of(db, "trial")
     r = Restaurant(slug=slug, name=name.strip(), plan="trial", status="pending", created_at=now(), agent_id=agent_id,
-                   contact_name=contact.strip(), phone=phone.strip(), city=city.strip(), billing_email=email)
+                   contact_name=contact.strip(), phone=phone.strip(), city=city.strip(), billing_email=email, currency=currency, timezone=timezone)
     if tp: billing.apply_plan(r, tp)
     db.add(r); db.commit(); db.refresh(r)
     db.add(User(restaurant_id=r.id, username=email, password_hash=password_hash, role="owner"))
@@ -123,7 +127,7 @@ def account_2fa_disable(b: DisableIn, request: Request, a=Depends(account), db=D
 
 # ---------------------------------------------------------------- comprobantes de pago (comun)
 class ProofMeta:
-    def __init__(self, amount_cents: int = Query(0, ge=0, le=100_000_000), method: str = Query("bank", pattern="^(bank|cash|bizum|card|paypal|other)$"),
+    def __init__(self, amount_cents: int = Query(0, ge=0, le=100_000_000), method: str = Query("bank", pattern="^(bank|cash|card|wallet|online|other)$"),
                  months: int = Query(1, ge=0, le=36), reference: str = Query("", max_length=100), note: str = Query("", max_length=200), file_name: str = Query("", max_length=120)):
         self.amount_cents, self.method, self.months, self.reference, self.note, self.file_name = amount_cents, method, months, reference, note, file_name
 def add_proof(db, r, data, m, who, role, **extra):
@@ -161,7 +165,8 @@ def plat_row(db, r):
             "owner": ow.username if ow else "", "orders": count(db, Order, Order.restaurant_id == r.id), "last_order": last.isoformat() if last else "",
             "active": billing.is_active(r), "mrr_cents": billing.mrr_cents(db, r), "cancel": bool(r.cancel_at_period_end),
             "tables": count(db, DiningTable, DiningTable.restaurant_id == r.id), "staff": count(db, User, User.restaurant_id == r.id, User.role != "owner"),
-            "created": r.created_at.isoformat() if r.created_at else ""}
+            "created": r.created_at.isoformat() if r.created_at else "", "currency": r.currency, "timezone": r.timezone,
+            "branch_of": (db.get(Restaurant, r.branch_of).name if r.branch_of and db.get(Restaurant, r.branch_of) else "")}
 def user_dict(u, r=None):
     return {"id": u.id, "username": u.username, "login_id": u.username if u.role == "owner" and "@" in u.username else f"{u.username}@{r.slug}" if r else u.username,
             "role": u.role, "totp": bool(u.totp_enabled), "last_login": u.last_login.isoformat() if u.last_login else "", "restaurant_id": u.restaurant_id,
@@ -188,6 +193,7 @@ def plat_detail(rid: int, db=Depends(get_db)):
 class CreateIn(BaseModel):
     restaurant_name: str = Field(min_length=2, max_length=60); email: str = Field(pattern=EMAIL, max_length=120)
     contact_name: str = Field("", max_length=60); phone: str = Field("", max_length=30); city: str = Field("", max_length=60); tables: int = Field(10, ge=0, le=50)
+    currency: str = Field("USD", pattern="^[A-Z]{3}$"); timezone: str = Field("UTC", max_length=60)
 class AdminCreateIn(CreateIn): plan: str = Field("trial", max_length=20); trial_days: int = Field(30, ge=0, le=365); months: int = Field(0, ge=0, le=36); agent_id: int | None = None
 class ApproveIn(BaseModel): plan: str = Field("trial", max_length=20); trial_days: int = Field(30, ge=0, le=365); months: int = Field(0, ge=0, le=36)
 class ReasonIn(BaseModel): reason: str = Field("", max_length=200)
@@ -207,7 +213,7 @@ def approve(db, r, b):
         temp = temp_password(); ow.password_hash = hp(temp); db.add(ow)
     db.commit(); billing.log(db, "approve", r.id, f"{p.code} trial={b.trial_days} months={b.months}")
     emailed = False
-    if ow and "@" in ow.username and os.getenv("SMTP_HOST"):
+    if ow and "@" in ow.username and mailer.configured():
         try:
             send_mail(ow.username, f"{r.name}: cuenta activada / account approved", f"Tu cuenta ya esta activa. Entra en {os.getenv('PUBLIC_URL', '')} con tu email.\n\nYour account is now active. Sign in with your email.", None, ""); emailed = True
         except Exception: pass
@@ -217,7 +223,7 @@ def approve(db, r, b):
 def plat_create(b: AdminCreateIn, db=Depends(get_db)):
     if b.agent_id and not db.exec(select(PlatformAccount).where(PlatformAccount.id == b.agent_id, PlatformAccount.role == "agent")).first(): raise HTTPException(422, "Agente desconocido")
     if not billing.plan_of(db, b.plan) or not (b.trial_days or b.months): raise HTTPException(422, "Plan o duracion no validos")
-    r = new_restaurant(db, b.restaurant_name, b.email, "!sin-contrasena", b.tables, b.agent_id, b.contact_name, b.phone, b.city)
+    r = new_restaurant(db, b.restaurant_name, b.email, "!sin-contrasena", b.tables, b.agent_id, b.contact_name, b.phone, b.city, b.currency, b.timezone)
     return approve(db, r, b)
 @router.post("/api/platform/restaurants/{rid}/approve", dependencies=[Depends(admin)])
 def plat_approve(rid: int, b: ApproveIn, db=Depends(get_db)):
@@ -252,7 +258,7 @@ def plat_patch(rid: int, b: PlatPatch, db=Depends(get_db)):
     db.add(r); db.commit(); billing.log(db, "update", r.id, json.dumps(b.model_dump(exclude_unset=True))); return {"ok": True}
 
 class PayIn(BaseModel):
-    amount_cents: int = Field(ge=0, le=100_000_000); method: str = Field("bank", pattern="^(bank|cash|bizum|card|paypal|other)$"); months: int = Field(1, ge=0, le=36)
+    amount_cents: int = Field(ge=0, le=100_000_000); method: str = Field("bank", pattern="^(bank|cash|card|wallet|online|other)$"); months: int = Field(1, ge=0, le=36)
     plan: str | None = Field(None, max_length=20); reference: str = Field("", max_length=100); note: str = Field("", max_length=200)
 class ExtendIn(BaseModel): days: int = Field(ge=1, le=365); reason: str = Field("", max_length=200)
 def use_plan(db, r, code):
@@ -281,7 +287,27 @@ def plat_export(rid: int, db=Depends(get_db)):
     return Response(bk.to_gz(bk.export_restaurant(db, r)), media_type="application/gzip", headers={"Content-Disposition": f'attachment; filename="{r.slug}-export.json.gz"'})
 
 class PwResetIn(BaseModel): password: str = Field(min_length=8, max_length=100)
-def set_password(db, u, pw): u.password_hash = hp(pw); u.totp_enabled = 0; u.totp_secret = ""; u.recovery_hashes = ""; db.add(u); db.commit()
+def sync_owner(db, u):  # el dueno de varias sedes tiene la misma contrasena en todas
+    if u.role != "owner": return
+    r = db.get(Restaurant, u.restaurant_id)
+    if not r or not r.org_id: return
+    for o in db.exec(select(User).where(User.role == "owner", User.username == u.username, User.id != u.id)).all():
+        r2 = db.get(Restaurant, o.restaurant_id)
+        if r2 and r2.org_id == r.org_id: o.password_hash = u.password_hash; o.totp_enabled = u.totp_enabled; o.totp_secret = u.totp_secret; o.recovery_hashes = u.recovery_hashes; db.add(o)
+    db.commit()
+def set_password(db, u, pw): u.password_hash = hp(pw); u.totp_enabled = 0; u.totp_secret = ""; u.recovery_hashes = ""; db.add(u); db.commit(); sync_owner(db, u)
+def setting(db, key, default=""):
+    row = db.get(Setting, key)
+    return row.value if row else default
+def put_setting(db, key, value):
+    row = db.get(Setting, key)
+    if row: row.value = value; db.add(row)
+    else: db.add(Setting(key=key, value=value))
+    db.commit()
+def billing_currency(db): return setting(db, "billing_currency", os.getenv("BILLING_CURRENCY", "USD"))
+def payment_instructions(db): return setting(db, "payment_instructions", os.getenv("PAYMENT_INSTRUCTIONS", ""))
+CURRENCIES = "USD EUR GBP PKR INR AED SAR QAR KWD BHD OMR TRY EGP MAD TND DZD NGN GHS KES ZAR TZS UGX ETB BDT LKR NPR IDR MYR SGD THB VND PHP CNY JPY KRW HKD AUD NZD CAD MXN BRL ARS CLP COP PEN CHF SEK NOK DKK PLN CZK HUF RON BGN UAH RUB KZT IQD JOD LBP".split()
+
 @router.post("/api/platform/restaurants/{rid}/reset-owner-password", dependencies=[Depends(admin)])
 def plat_reset(rid: int, b: PwResetIn, db=Depends(get_db)):
     u = owner_of(db, rid)
@@ -372,7 +398,7 @@ def plat_proof_add(rid: int, a=Depends(admin), data: bytes = Depends(body_bytes)
 def plat_payment_proof(pid: int, a=Depends(admin), data: bytes = Depends(body_bytes), m: ProofMeta = Depends(), db=Depends(get_db)):
     p = db.get(SubPayment, pid)
     if not p: raise HTTPException(404)
-    m.amount_cents, m.method, m.months = p.amount_cents, p.method if p.method in ("bank", "cash", "bizum", "card", "paypal") else "other", p.months
+    m.amount_cents, m.method, m.months = p.amount_cents, p.method if p.method in ("bank", "cash", "card", "wallet", "online") else "other", p.months
     return proof_dict(add_proof(db, get_rest(db, p.restaurant_id), data, m, a.email, "admin", status="approved", payment_id=p.id, reviewed_at=now()))
 def send_proof(p):
     f = storage.folder(p.restaurant_id, "proofs") / p.file
@@ -395,9 +421,15 @@ def plat_proof_approve(pid: int, b: ProofApprove, db=Depends(get_db)):
     r = get_rest(db, p.restaurant_id); use_plan(db, r, b.plan); claim(db, pid, "approved")
     r.cancel_at_period_end = 0; pay = billing.record_payment(db, r, b.amount_cents, p.method, b.months, b.plan or "", p.reference, p.note)
     db.refresh(p); p.payment_id = pay.id; db.add(p); db.commit()
+    ow = owner_of(db, r.id)
+    if ow: mailer.notify(ow.username, f"{r.name}: payment received / pago recibido", f"We received your payment and extended your subscription until {r.valid_until.date() if r.valid_until else '-'}.\nHemos recibido tu pago. Gracias.")
     return {"payment_id": pay.id, "still_pending_approval": r.status in billing.LOCKED}
 @router.post("/api/platform/proofs/{pid}/reject", dependencies=[Depends(admin)])
-def plat_proof_reject(pid: int, b: ReasonIn, db=Depends(get_db)): claim(db, pid, "rejected", b.reason); return {"ok": True}
+def plat_proof_reject(pid: int, b: ReasonIn, db=Depends(get_db)):
+    p = db.get(PaymentProof, pid); claim(db, pid, "rejected", b.reason)
+    ow = owner_of(db, p.restaurant_id) if p else None
+    if ow: mailer.notify(ow.username, "Payment receipt rejected / comprobante rechazado", f"We could not accept your payment receipt. Reason: {b.reason or '-'}\nPlease send a clearer receipt.")
+    return {"ok": True}
 
 # ---------------------------------------------------------------- admin: agentes
 class AgentIn(BaseModel): email: str = Field(pattern=EMAIL, max_length=120); name: str = Field(min_length=2, max_length=60); phone: str = Field("", max_length=30); commission_pct: int = Field(10, ge=0, le=100)
@@ -457,7 +489,8 @@ def agent_overview(a=Depends(agent), db=Depends(get_db)):
 @router.post("/api/agent/restaurants", status_code=201)
 def agent_submit(b: CreateIn, request: Request, a=Depends(agent), db=Depends(get_db)):
     limit(request, "agentadd", 30, 3600)
-    r = new_restaurant(db, b.restaurant_name, b.email, "!sin-contrasena", b.tables, a.id, b.contact_name, b.phone, b.city)
+    r = new_restaurant(db, b.restaurant_name, b.email, "!sin-contrasena", b.tables, a.id, b.contact_name, b.phone, b.city, b.currency, b.timezone)
+    mailer.notify(os.getenv("ADMIN_EMAIL", DEFAULT_ADMIN), f"New restaurant from agent {a.name}: {r.name}", f"{r.name} / {b.email}. Approve it in the admin panel.")
     billing.log(db, "agent_submit", r.id, a.email); return {"id": r.id, "status": r.status}
 @router.post("/api/agent/restaurants/{rid}/proofs", status_code=201)
 def agent_proof(rid: int, request: Request, a=Depends(agent), data: bytes = Depends(body_bytes), m: ProofMeta = Depends(), db=Depends(get_db)):
@@ -499,12 +532,27 @@ def plat_plan_del(code: str, db=Depends(get_db)):
 def plat_log(limit_: int = 200, db=Depends(get_db)):
     return [{"at": x.at.isoformat(), "action": x.action, "restaurant_id": x.restaurant_id, "detail": x.detail} for x in db.exec(select(PlatformLog).order_by(PlatformLog.id.desc()).limit(min(max(limit_, 1), 500))).all()]
 @router.get("/api/platform/settings", dependencies=[Depends(admin)])
-def plat_settings():
-    return {"stripe": billing.stripe_on(), "stripe_webhook": bool(os.getenv("STRIPE_WEBHOOK_SECRET")), "smtp": bool(os.getenv("SMTP_HOST")), "grace_days": billing.GRACE_DAYS,
-            "public_url": os.getenv("PUBLIC_URL", ""), "instructions": bool(os.getenv("PAYMENT_INSTRUCTIONS")), "reminders": os.getenv("BILLING_AUTO", "1") == "1",
+def plat_settings(request: Request, db=Depends(get_db)):
+    return {"billing_currency": billing_currency(db), "payment_text": payment_instructions(db), "currencies": CURRENCIES, "your_ip": client_ip(request), "forwarded_for": request.headers.get("x-forwarded-for", ""), "trust_proxy": os.getenv("TRUST_PROXY", ""), "stripe": billing.stripe_on(), "stripe_webhook": bool(os.getenv("STRIPE_WEBHOOK_SECRET")), "smtp": mailer.configured(), "mail_provider": mailer.provider(), "grace_days": billing.GRACE_DAYS,
+            "public_url": os.getenv("PUBLIC_URL", ""), "instructions": bool(payment_instructions(db)), "reminders": os.getenv("BILLING_AUTO", "1") == "1",
             "production": os.getenv("ENV") == "production", "secret_key": bool(os.getenv("SECRET_KEY"))}
+class SettingsPut(BaseModel):
+    billing_currency: str = Field(pattern="^[A-Z]{3}$"); payment_instructions: str = Field("", max_length=1500)
+@router.put("/api/platform/settings", dependencies=[Depends(admin)])
+def plat_settings_put(b: SettingsPut, db=Depends(get_db)):
+    if b.billing_currency not in CURRENCIES: raise HTTPException(422, "Moneda no valida")
+    put_setting(db, "billing_currency", b.billing_currency); put_setting(db, "payment_instructions", b.payment_instructions.strip())
+    billing.log(db, "settings", None, f"currency={b.billing_currency}"); return {"ok": True}
+class MailTest(BaseModel): to: str = Field(pattern=EMAIL, max_length=120)
+@router.post("/api/platform/mail/test")
+def plat_mail_test(b: MailTest, request: Request, a=Depends(admin)):
+    limit(request, "mailtest", 10, 3600)
+    if not mailer.configured(): raise HTTPException(503, "Correo no configurado: define BREVO_API_KEY (o RESEND_API_KEY, o SMTP_HOST) y MAIL_FROM")
+    try: mailer.send(b.to, "StarOps: test email", "If you can read this, email works.")
+    except Exception as e: raise HTTPException(502, "El proveedor rechazo el envio: " + str(e)[:80])
+    return {"ok": True}
 @router.post("/api/platform/reminders/run", dependencies=[Depends(admin)])
-def plat_reminders(db=Depends(get_db)): return {"sent": billing.run_reminders(db, send_mail), "smtp": bool(os.getenv("SMTP_HOST"))}
+def plat_reminders(db=Depends(get_db)): return {"sent": billing.run_reminders(db, send_mail), "smtp": mailer.configured()}
 
 # ---------------------------------------------------------------- admin: base de datos, archivos y copias
 @router.get("/api/platform/system", dependencies=[Depends(admin)])

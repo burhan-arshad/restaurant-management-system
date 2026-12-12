@@ -27,9 +27,10 @@ def make_token(r, u): return jwt.encode({"rid": r.id, "role": u.role, "uid": u.i
 
 HITS = collections.defaultdict(list)  # en memoria: la aplicacion corre en UN solo proceso
 def client_ip(req):
-    if os.getenv("TRUST_PROXY"):  # solo la ULTIMA direccion la pone nuestro proxy; las anteriores las puede inventar el cliente
-        x = req.headers.get("x-forwarded-for", "").split(",")[-1].strip()
-        if x: return x
+    if os.getenv("TRUST_PROXY"):  # TRUST_PROXY=N: numero de proxies propios delante; solo las N ultimas direcciones las ponen ellos
+        n = max(1, int(os.getenv("TRUST_PROXY") or 1)) if os.getenv("TRUST_PROXY", "").isdigit() else 1
+        h = [x.strip() for x in req.headers.get("x-forwarded-for", "").split(",") if x.strip()]
+        if h: return h[-n] if len(h) >= n else h[0]
     return req.client.host if req.client else "?"
 def _recent(k, per):
     t = time.time(); HITS[k] = [x for x in HITS[k] if t - x < per]; return HITS[k]
@@ -51,7 +52,7 @@ def csv_safe(v):  # evita formulas en Excel (=, +, -, @) con datos escritos por 
 CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://www.gstatic.com; "
        "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob: https://www.gstatic.com; "
        "worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'none'; form-action 'self'")
-UPLOAD = re.compile(r"^/api/.*/(proofs|proof|model)$")
+UPLOAD = re.compile(r"^/api/.*/(proofs|proof|model|image|logo)$")
 
 class Guard:
     """Middleware ASGI: limita el tamano de las peticiones y anade las cabeceras de seguridad."""

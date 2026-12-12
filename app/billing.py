@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 import httpx
 from sqlmodel import Session, select
 from .db import engine
-from .models import Plan, Restaurant, SubPayment, PlatformLog, PlatformAccount, User, now
+from .models import Plan, Restaurant, SubPayment, PlatformLog, PlatformAccount, User, Setting, now
 GRACE_DAYS = int(os.getenv("GRACE_DAYS", "3"))
 FEATURES = ["invoices", "team_roles", "table_alerts", "cash_close", "weekly_menu"]
 ALL = {f: True for f in FEATURES}
@@ -13,9 +13,13 @@ DEFAULT_PLANS = [
     dict(code="trial", name="Trial", description="30 dias para probarlo todo", trial_days=30, max_tables=20, max_staff=5, features=ALL, public=1, sort=0),
     dict(code="basic", name="Basic", description="Carta, pedidos y cocina", price_month_cents=1900, price_year_cents=19000, max_tables=15, max_staff=4, features={"invoices": True, "team_roles": False, "table_alerts": False, "cash_close": True, "weekly_menu": False}, sort=1),
     dict(code="pro", name="Pro", description="Todo incluido", price_month_cents=3900, price_year_cents=39000, max_tables=40, max_staff=15, features=ALL, sort=2),
+    dict(code="branch", name="Extra branch", description="Additional branch of an existing restaurant", price_month_cents=900, price_year_cents=9000, max_tables=40, max_staff=15, features=ALL, public=0, sort=8),
     dict(code="demo", name="Demo (interno)", description="Sin limites, solo para demos", max_tables=500, max_staff=100, features=ALL, public=0, sort=9)]
 def seed_plans(db):
-    if db.exec(select(Plan)).first(): return
+    if db.exec(select(Plan)).first():  # instalaciones anteriores: anadir el plan de sede adicional
+        if not db.exec(select(Plan).where(Plan.code == "branch")).first():
+            p = next(x for x in DEFAULT_PLANS if x["code"] == "branch"); d = dict(p); f = d.pop("features"); db.add(Plan(features_json=json.dumps(f), **d)); db.commit()
+        return
     for p in DEFAULT_PLANS:
         d = dict(p); f = d.pop("features"); db.add(Plan(features_json=json.dumps(f), **d))
     db.commit()
@@ -51,7 +55,7 @@ def record_payment(db, r, amount, method, months, plan_code="", reference="", no
     if months >= 12: r.billing_cycle = "year"
     elif months >= 1: r.billing_cycle = "month"
     agent = db.get(PlatformAccount, r.agent_id) if r.agent_id else None
-    p = SubPayment(restaurant_id=r.id, amount_cents=amount, method=method, plan_code=plan_code or r.plan, months=months, reference=reference, note=note, period_end=new,
+    cur = db.get(Setting, "billing_currency"); p = SubPayment(restaurant_id=r.id, currency=cur.value if cur else os.getenv("BILLING_CURRENCY", "USD"), amount_cents=amount, method=method, plan_code=plan_code or r.plan, months=months, reference=reference, note=note, period_end=new,
                    agent_id=agent.id if agent else None, commission_cents=round(amount * agent.commission_pct / 100) if agent else 0)
     db.add(r); db.add(p); db.commit(); db.refresh(p)
     log(db, "payment", r.id, f"{amount} {method} +{months}m"); return p

@@ -19,6 +19,25 @@ class Restaurant(SQLModel, table=True):
     notes: str = Field(default="", sa_column_kwargs={"server_default": ""}); discount_pct: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); reminder_key: str = Field(default="", sa_column_kwargs={"server_default": ""}); created_at: Optional[NaiveDatetime] = None
     contact_name: str = Field(default="", sa_column_kwargs={"server_default": ""}); phone: str = Field(default="", sa_column_kwargs={"server_default": ""}); city: str = Field(default="", sa_column_kwargs={"server_default": ""})
     agent_id: Optional[int] = None; approved_at: Optional[NaiveDatetime] = None
+    timezone: str = Field(default="UTC", sa_column_kwargs={"server_default": "UTC"}); logo: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    org_id: Optional[int] = Field(default=None, index=True); branch_of: Optional[int] = None  # branch_of = id de la sede principal
+    delivery_on: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); delivery_fee_cents: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); delivery_min_cents: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    reservations_on: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); paper_mm: int = Field(default=80, sa_column_kwargs={"server_default": "80"})
+class Org(SQLModel, table=True):  # un dueno con varias sedes
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str = ""; owner_email: str = Field(default="", index=True); created_at: Optional[NaiveDatetime] = Field(default_factory=now)
+class Setting(SQLModel, table=True):  # ajustes del admin del software editables desde el panel
+    key: str = Field(primary_key=True); value: str = ""
+class Review(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("order_id", "item_id"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(foreign_key="restaurant.id", index=True); order_id: int = Field(foreign_key="order.id"); item_id: int = Field(index=True)
+    rating: int; comment: str = ""; customer_name: str = ""; created_at: NaiveDatetime = Field(default_factory=now)
+class Reservation(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(foreign_key="restaurant.id", index=True); code: str = Field(index=True, unique=True)
+    name: str; phone: str = ""; email: str = ""; guests: int = 2; at: NaiveDatetime  # hora local del restaurante
+    note: str = ""; status: str = "pending"; table_no: str = ""; created_at: NaiveDatetime = Field(default_factory=now)
 class User(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
@@ -36,6 +55,7 @@ class Item(SQLModel, table=True):
     name: str; name_en: Optional[str] = None; description: str = ""; description_en: Optional[str] = None; price_cents: int; available: bool = True
     prep_minutes: int = Field(default=8, sa_column_kwargs={"server_default": "8"})
     model: Optional[str] = None; size_cm: Optional[int] = None; allergens: str = ""
+    image: str = Field(default="", sa_column_kwargs={"server_default": ""})
 class Order(SQLModel, table=True):
     __table_args__ = (UniqueConstraint("restaurant_id", "day", "number"),)
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -48,6 +68,8 @@ class Order(SQLModel, table=True):
     started_at: Optional[NaiveDatetime] = None; paid_at: Optional[NaiveDatetime] = None
     revision: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); modified_at: Optional[NaiveDatetime] = None
     total_cents: int = 0; created_at: NaiveDatetime = Field(default_factory=now)
+    phone: str = Field(default="", sa_column_kwargs={"server_default": ""}); address: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    delivery_fee_cents: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); request_id: Optional[str] = Field(default=None, index=True)
 class OrderLine(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     order_id: int = Field(foreign_key="order.id", index=True)

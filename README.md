@@ -120,3 +120,16 @@ Prices are always taken from the database; staff endpoints need a JWT and a matc
 
 ## Before real production
 Redis-backed rate limit and websockets for several instances, backups, direct ESC/POS printing (print agent), inventory, online payments (Stripe/Redsys), Verifactu review for fiscal tickets, GDPR privacy page.
+
+## v1.3 — new features
+
+- **English by default** (Spanish still available with the ES/EN switch).
+- **Currency + time zone** are required at signup and editable in Settings. Reports, PDFs, receipts and tickets use the restaurant's currency; day numbering and "today" use its time zone. Payment methods are generic (bank / cash / card / wallet / online / other) so they work in any country.
+- **Logo and dish photos** (PNG/JPG/WEBP, 1 MB each, `IMAGE_QUOTA_MB` per restaurant). Set the 3D model as before.
+- **Several branches**: Owner > Branches. Each extra branch is a separate restaurant (own menu, tables, staff, reports) with the same owner login, a switcher in the header and a combined report. The extra-branch fee is the `branch` plan (default 9.00/month, 90.00/year; edit it in Platform admin > Plans). It is paid only when a branch is added: upload the receipt, the admin approves the branch.
+- **Delivery** (fee, minimum order, phone + address), **table reservations** (owner confirms/cancels, customer gets an email), **star ratings per dish** (only dishes in the customer's own order, only once the order is ready), **bulk menu import** (one line per dish: `Category; Name; Price; Description`).
+- **Emails**: set `BREVO_API_KEY` or `RESEND_API_KEY` (HTTPS APIs, work on hosts that block SMTP) or the SMTP_* variables, plus `MAIL_FROM`. Test it in Platform admin > System > Email test.
+- **Offline**: the app is a PWA (service worker). Menu and pages open without network; customer orders made offline are queued on the phone and sent automatically when the connection returns (duplicates are prevented with a `request_id`); kitchen/waiter actions are queued too. It cannot receive orders while the *server itself* is down.
+- **Kitchen printer**: tickets in 58 mm or 80 mm (Settings). Auto-print checkbox in the kitchen screen. For no-dialog printing start Chrome with `--kiosk-printing` and set the thermal printer as default.
+- **Waiter alerts**: sound-unlock banner, repeating beep until attended, vibration, 10 s refresh.
+- `TRUST_PROXY` is now the number of trusted proxy hops (Render/Cloudflare: 1 or 2). Platform admin > System shows "your IP" to verify it.

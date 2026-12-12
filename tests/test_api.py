@@ -21,7 +21,7 @@ def approve(c, slug):
     H = admin_headers(c); rid = next(x["id"] for x in c.get("/api/platform/restaurants", headers=H).json() if x["slug"] == slug)
     assert c.post(f"/api/platform/restaurants/{rid}/approve", json={}, headers=H).status_code == 200
 def signup(c, name, email, tables=10, password="secreto123"):
-    r = c.post("/api/signup", json={"restaurant_name": name, "email": email, "password": password, "tables": tables}); assert r.status_code == 201, r.text
+    r = c.post("/api/signup", json={"restaurant_name": name, "email": email, "password": password, "tables": tables, "currency": "PKR", "timezone": "Asia/Karachi"}); assert r.status_code == 201, r.text
     slug = r.json()["slug"]; approve(c, slug)
     return {"slug": slug, "token": c.post(f"/api/r/{slug}/login", json={"username": email, "password": password}).json()["token"]}
 def tok(c, u, p): return {"Authorization": "Bearer " + c.post(f"{S}/login", json={"username": u, "password": p}).json()["token"]}
@@ -70,10 +70,10 @@ def test_flow():
 def test_new_features():
     import app.main as mm; mm.HITS.clear()
     with TestClient(app) as c:
-        su = c.post("/api/signup", json={"restaurant_name": "Café Ñandú", "email": "a@b.es", "password": "secreto123", "tables": 3}); assert su.status_code == 201
+        su = c.post("/api/signup", json={"restaurant_name": "Café Ñandú", "email": "a@b.es", "password": "secreto123", "currency": "EUR", "tables": 3}); assert su.status_code == 201
         slug = su.json()["slug"]; assert "token" not in su.json() and su.json()["status"] == "pending"; approve(c, slug); assert slug == "cafe-nandu" and c.get(f"/api/r/{slug}/tables").json()["tables"] == [1, 2, 3]
-        assert c.post("/api/signup", json={"restaurant_name": "Otro", "email": "A@b.es", "password": "secreto123"}).status_code == 409
-        assert c.post("/api/signup", json={"restaurant_name": "Cafe Nandu", "email": "z@b.es", "password": "secreto123"}).json()["slug"] == "cafe-nandu-2"
+        assert c.post("/api/signup", json={"restaurant_name": "Otro", "email": "A@b.es", "password": "secreto123", "currency": "EUR"}).status_code == 409
+        assert c.post("/api/signup", json={"restaurant_name": "Cafe Nandu", "email": "z@b.es", "password": "secreto123", "currency": "EUR"}).json()["slug"] == "cafe-nandu-2"
         w = {"Authorization": "Bearer " + c.post(f"/api/r/{slug}/login", json={"username": "a@b.es", "password": "secreto123"}).json()["token"]}; P = f"/api/r/{slug}"
         assert c.post(f"{P}/owner/staff", json={"username": "cocina1", "password": "abc123", "role": "kitchen"}, headers=w).status_code == 201
         assert c.post(f"{P}/owner/staff", json={"username": "cocina1", "password": "abc123", "role": "kitchen"}, headers=w).status_code == 409
@@ -397,7 +397,7 @@ def test_platform_approval_agents_proofs_and_security():
         assert c.post(f"{R}/owner/items", json={"category_id": cat, "name": "x", "price_cents": 1, "allergens": '"><img src=x onerror=alert(1)>'}, headers=W).status_code == 422
         assert c.post("/api/login", content=b"x" * 300_000, headers={"content-type": "application/json"}).status_code == 413
         h = c.get("/").headers; assert h["x-content-type-options"] == "nosniff" and "frame-ancestors 'self'" in h["content-security-policy"]
-        assert c.post("/api/signup", json={"restaurant_name": "Imitador", "email": ADMIN, "password": "secreto123"}).status_code == 409
+        assert c.post("/api/signup", json={"restaurant_name": "Imitador", "email": ADMIN, "password": "secreto123", "currency": "EUR"}).status_code == 409
         # ---- contrasena propia, usuarios y reinicio por el admin
         assert c.post(f"{R}/me/password", json={"password": "mal", "new": "otra-clave-1"}, headers=W).status_code == 422
         W2 = {"Authorization": "Bearer " + c.post(f"{R}/me/password", json={"password": pw, "new": "mi-clave-nueva"}, headers=W).json()["token"]}
@@ -414,7 +414,7 @@ def test_platform_approval_agents_proofs_and_security():
         assert c.post(f"{P_}/system/backup/download", json={"password": "mal"}, headers=A).status_code == 422
         z = zipfile.ZipFile(io.BytesIO(c.post(f"{P_}/system/backup/download", json={"password": ADMIN_PW}, headers=A).content)); assert any(n.startswith("db-") for n in z.namelist()) and any(n.endswith(".glb") for n in z.namelist())
         assert c.post(f"{P_}/restaurants/{rid}/delete", json={"confirm": slug, "password": ADMIN_PW}, headers=A).status_code == 409  # tiene pagos
-        c.post("/api/signup", json={"restaurant_name": "Spam Bar", "email": "spam@x.es", "password": "secreto123", "tables": 2})
+        c.post("/api/signup", json={"restaurant_name": "Spam Bar", "email": "spam@x.es", "password": "secreto123", "currency": "EUR", "tables": 2})
         sp = next(x for x in c.get(f"{P_}/restaurants", headers=A).json() if x["slug"] == "spam-bar")
         assert c.post(f"{P_}/restaurants/{sp['id']}/delete", json={"confirm": "spam-bar", "password": ADMIN_PW}, headers=A).status_code == 200
         assert c.get("/api/r/spam-bar/menu").status_code == 404
@@ -435,3 +435,69 @@ def test_initial_admin_must_change_password():
         assert c.post("/api/account/password", json={"password": "temporal-de-prueba", "new": "corta12345"}, headers=H).status_code == 422
         n = c.post("/api/account/password", json={"password": "temporal-de-prueba", "new": "una-clave-bien-larga"}, headers=H).json()["token"]
         assert c.get("/api/platform/dashboard", headers={"Authorization": "Bearer " + n}).status_code == 200 and c.get("/api/platform/dashboard", headers=H).status_code == 401
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 64
+def test_v13_features(monkeypatch):
+    import app.main as mm, app.mailer as ml; mm.HITS.clear()
+    sent = []; monkeypatch.setattr(ml, "send", lambda to, subj, body: sent.append((to, subj)) or True)
+    with TestClient(app) as c:
+        w = tok(c, "owner", "admin123"); k = tok(c, "cocina", "cocina123"); m = c.get(f"{S}/menu").json()
+        its = {i["name"]: i for g in m["categories"] for i in g["items"]}; lah = its["Lahmacun"]
+        # moneda / zona horaria
+        assert c.post("/api/signup", json={"restaurant_name": "Sin moneda", "email": "n@x.com", "password": "secreto123"}).status_code == 422
+        assert c.post("/api/signup", json={"restaurant_name": "Mala moneda", "email": "n2@x.com", "password": "secreto123", "currency": "ZZZ"}).status_code == 422
+        assert c.put(f"{S}/owner/profile", json={"name": "Star Kebab", "currency": "USD", "timezone": "Nowhere/X"}, headers=w).status_code == 422
+        assert c.put(f"{S}/owner/profile", json={"name": "Star Kebab", "currency": "PKR", "timezone": "Asia/Karachi", "delivery_on": True, "delivery_fee_cents": 200, "delivery_min_cents": 500, "reservations_on": True, "paper_mm": 58}, headers=w).status_code == 200
+        r0 = c.get(f"{S}/menu").json()["restaurant"]; assert r0["currency"] == "PKR" and r0["paper_mm"] == 58
+        # delivery: datos obligatorios, minimo y tarifa; request_id evita duplicados
+        base = {"customer_name": "Ali", "channel": "delivery", "lines": [{"item_id": lah["id"], "qty": 1}]}
+        assert c.post(f"{S}/orders", json=base).status_code == 422
+        d = c.post(f"{S}/orders", json={**base, "phone": "0300123456", "address": "Calle 1, casa 2", "request_id": "abc123abc123"}); assert d.status_code in (200, 201), d.text
+        dj = d.json(); assert dj["total_cents"] == lah["price_cents"] + 200
+        d2 = c.post(f"{S}/orders", json={**base, "phone": "0300123456", "address": "Calle 1, casa 2", "request_id": "abc123abc123"}).json(); assert d2["track_code"] == dj["track_code"]
+        # resenas: solo platos pedidos, solo cuando esta listo
+        other = its["Rollo de ternera"]["id"]; T = f"{S}/track/{dj['track_code']}/reviews"
+        assert c.post(T, json={"reviews": [{"item_id": lah["id"], "rating": 5}]}).status_code == 409
+        oid = c.get(f"{S}/staff/orders", headers=k).json()[-1]["id"]
+        for st in ("preparing", "ready"): assert c.patch(f"{S}/staff/orders/{oid}", json={"status": st}, headers=k).status_code == 200
+        assert c.post(T, json={"reviews": [{"item_id": other, "rating": 5}]}).status_code == 422
+        assert c.post(T, json={"reviews": [{"item_id": lah["id"], "rating": 6}]}).status_code == 422
+        assert c.post(T, json={"reviews": [{"item_id": lah["id"], "rating": 4}]}).status_code == 201
+        assert c.post(T, json={"reviews": [{"item_id": lah["id"], "rating": 5}]}).status_code == 201
+        rv = c.get(f"{S}/owner/reviews", headers=w).json(); assert rv["items"][0]["n"] == 1 and rv["items"][0]["avg"] == 5.0
+        assert c.get(f"{S}/owner/reviews", headers=k).status_code == 403
+        # reservas
+        R = {"name": "Sara", "phone": "0300111222", "guests": 4, "date": "2020-01-01", "time": "20:00"}
+        assert c.post(f"{S}/reservations", json=R).status_code == 422
+        from datetime import datetime, timedelta; dd = datetime.now() + timedelta(days=3); R.update(date=dd.strftime("%Y-%m-%d"), email="sara@x.com")
+        rs = c.post(f"{S}/reservations", json=R); assert rs.status_code == 201; code = rs.json()["code"]
+        assert "phone" not in c.get(f"{S}/reservations/{code}").json()
+        lst = c.get(f"{S}/owner/reservations", headers=w).json(); assert lst[0]["code"] == code
+        assert c.patch(f"{S}/owner/reservations/{lst[0]['id']}", json={"status": "confirmed", "table_no": "2"}, headers=w).status_code == 200
+        assert c.post(f"{S}/reservations/{code}/cancel").json()["status"] == "cancelled"
+        # imagenes: sin token no se lee el cuerpo; contenido manda
+        assert c.post(f"{S}/owner/logo", content=PNG, headers={"Content-Type": "image/png"}).status_code == 401
+        assert c.post(f"{S}/owner/logo", content=b"GIF89a-no", headers={**w, "Content-Type": "image/png"}).status_code == 422
+        assert c.post(f"{S}/owner/logo", content=PNG, headers={**w, "Content-Type": "image/png"}).status_code == 201
+        lg = c.get(f"{S}/menu").json()["restaurant"]["logo"]; assert lg and c.get(lg if lg.startswith("/") else "/" + lg).status_code in (200, 404)
+        assert c.post(f"{S}/owner/items/{lah['id']}/image", content=PNG, headers={**w, "Content-Type": "image/png"}).status_code == 201
+        assert c.delete(f"{S}/owner/items/{lah['id']}/image", headers=w).status_code in (200, 204)
+        # carga rapida
+        b = c.post(f"{S}/owner/items/bulk", json={"text": "Postres; Baklava; 3.50; Miel\nPostres; Kunefe; 4"}, headers=w); assert b.status_code == 201, b.text
+        # sucursal: pendiente, plan branch, cambio solo cuando se aprueba
+        br = c.post(f"{S}/owner/branches", json={"name": "Star Kebab Centro", "tables": 4}, headers=w); assert br.status_code == 201, br.text
+        bj = br.json(); assert bj["status"] == "pending" and bj["fee_month_cents"] > 0
+        assert c.post(f"{S}/owner/switch/{bj['slug']}", headers=w).status_code == 403
+        H = admin_headers(c); rid = next(x["id"] for x in c.get("/api/platform/restaurants", headers=H).json() if x["slug"] == bj["slug"])
+        assert c.post(f"/api/platform/restaurants/{rid}/approve", json={}, headers=H).status_code == 200
+        sw = c.post(f"{S}/owner/switch/{bj['slug']}", headers=w); assert sw.status_code == 200
+        assert c.get(f"/api/r/{bj['slug']}/owner/profile", headers={"Authorization": "Bearer " + sw.json()["token"]}).json()["is_branch"] is True
+        assert c.get(f"{S}/owner/org-report", headers=w).status_code == 200
+        assert c.post(f"{S}/owner/switch/{bj['slug']}", headers=k).status_code == 403
+        assert c.post(f"/api/r/{bj['slug']}/owner/switch/star-kebab", headers={"Authorization": "Bearer " + sw.json()["token"]}).status_code == 200
+        assert c.post(f"/api/r/cafe-nandu/owner/switch/{bj['slug']}", headers=w).status_code in (401, 403, 404)  # otro restaurante
+def test_mailer_providers(monkeypatch):
+    import app.mailer as ml
+    for k in ("BREVO_API_KEY", "RESEND_API_KEY", "SMTP_HOST"): monkeypatch.delenv(k, raising=False)
+    assert not ml.configured(); monkeypatch.setenv("RESEND_API_KEY", "x"); assert ml.provider() == "resend"
+    monkeypatch.setenv("BREVO_API_KEY", "y"); assert ml.provider() == "brevo"

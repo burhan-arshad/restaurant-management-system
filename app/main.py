@@ -14,10 +14,10 @@ from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select, func
 from .db import engine, get_db
-from . import fiscal, twofa, billing, storage, console, backup as bk
+from . import fiscal, twofa, billing, storage, console, mailer, backup as bk
 from .security import SECRET, HITS, hp, vp, pw_mark, make_token, limit, check_lock, failed, csv_safe, Guard
 from .console import plan_dict, use_recovery
-from .models import Restaurant, User, Category, Item, Order, OrderLine, OptionGroup, Option, DiningTable, BusinessDay, Expense, TableAlert, Invoice, Plan, SubPayment, WeeklyMenuItem, PaymentProof, now
+from .models import Restaurant, User, Category, Item, Order, OrderLine, OptionGroup, Option, DiningTable, BusinessDay, Expense, TableAlert, Invoice, Plan, SubPayment, WeeklyMenuItem, PaymentProof, Review, Reservation, Org, now
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -56,7 +56,8 @@ hub = Hub()
 
 class LineIn(BaseModel): item_id: int; qty: int = Field(ge=1, le=20); options: list[int] = Field(default_factory=list, max_length=20)
 class OrderIn(BaseModel):
-    channel: str = Field(pattern="^(table|takeaway)$"); table_no: str = Field("", max_length=10)
+    channel: str = Field(pattern="^(table|takeaway|delivery)$"); table_no: str = Field("", max_length=10)
+    phone: str = Field("", max_length=30); address: str = Field("", max_length=250); request_id: str = Field("", pattern=r"^[A-Za-z0-9_-]{0,40}$")
     customer_name: str = Field(min_length=1, max_length=40); note: str = Field("", max_length=200); tip_cents: int = Field(0, ge=0, le=20000)
     payment_method: str = Field("cash", pattern="^(cash|card_counter)$")
     lines: list[LineIn] = Field(min_length=1, max_length=30)
@@ -78,6 +79,7 @@ class GroupIn(BaseModel): name: str = Field(min_length=1, max_length=40); name_e
 class SignupIn(BaseModel):
     restaurant_name: str = Field(min_length=2, max_length=60); email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=120)
     password: str = Field(min_length=8, max_length=100); tables: int = Field(10, ge=0, le=50)
+    currency: str = Field(pattern="^[A-Z]{3}$"); timezone: str = Field("UTC", max_length=60)
     contact_name: str = Field("", max_length=60); phone: str = Field("", max_length=30); city: str = Field("", max_length=60); agent_code: str = Field("", max_length=20)
 class StaffIn(BaseModel):
     username: str = Field(min_length=3, max_length=60, pattern=r"^[A-Za-z0-9_.-]+$"); password: str = Field(min_length=6, max_length=100); role: str = Field(pattern="^(cashier|waiter|kitchen)$")
@@ -163,7 +165,7 @@ def weekly_days(db, r):
     return days
 def weekly_state(db, r):  # "hoy" segun la hora del restaurante (Europa/Madrid por defecto), no la del movil del cliente
     if not r.weekly_menu or not billing.features(db, r)["weekly_menu"]: return {"enabled": False}
-    return {"enabled": True, "today": datetime.now(fiscal.ZoneInfo(os.getenv("RESTAURANT_TZ", "Europe/Madrid"))).weekday(), "days": weekly_days(db, r)}
+    return {"enabled": True, "today": datetime.now(tz_of(r)).weekday(), "days": weekly_days(db, r)}
 class WeeklyIn(BaseModel): enabled: bool; days: list[list[int]] = Field(min_length=7, max_length=7)
 @app.get("/api/r/{slug}/menu")
 def menu(r=Depends(rest), db=Depends(get_db)):
@@ -172,11 +174,21 @@ def menu(r=Depends(rest), db=Depends(get_db)):
     gs = db.exec(select(OptionGroup).where(OptionGroup.restaurant_id == r.id).order_by(OptionGroup.sort, OptionGroup.id)).all()
     os_ = db.exec(select(Option).where(Option.group_id.in_([g.id for g in gs]))).all() if gs else []
     grp = lambda i: [{"id": g.id, "name": g.name, "name_en": g.name_en, "required": g.required, "multi": g.multi, "options": [o.model_dump(exclude={"group_id"}) for o in os_ if o.group_id == g.id]} for g in gs if g.item_id == i.id]
-    return {"restaurant": {"name": r.name, "slug": r.slug, "extra_item_pct": r.extra_item_pct, "open": is_active(r), "features": billing.features(db, r)}, "weekly": weekly_state(db, r), "categories": [{"id": c.id, "name": c.name, "name_en": c.name_en, "items": [{**i.model_dump(), "groups": grp(i)} for i in items if i.category_id == c.id]} for c in cats]}
+    rt = {x[0]: (round(float(x[1]), 1), x[2]) for x in db.exec(select(Review.item_id, func.avg(Review.rating), func.count(Review.id)).where(Review.restaurant_id == r.id).group_by(Review.item_id)).all()}
+    info = {"name": r.name, "slug": r.slug, "extra_item_pct": r.extra_item_pct, "open": is_active(r), "features": billing.features(db, r), "currency": r.currency, "logo": r.logo, "timezone": r.timezone,
+            "delivery": {"on": bool(r.delivery_on), "fee_cents": r.delivery_fee_cents, "min_cents": r.delivery_min_cents}, "reservations": bool(r.reservations_on), "paper_mm": r.paper_mm}
+    return {"restaurant": info, "weekly": weekly_state(db, r), "categories": [{"id": c.id, "name": c.name, "name_en": c.name_en, "items": [{**i.model_dump(), "rating": rt.get(i.id, (0, 0))[0], "rating_n": rt.get(i.id, (0, 0))[1], "groups": grp(i)} for i in items if i.category_id == c.id]} for c in cats]}
 
 def eta_minutes(units, pct):  # el plato mas lento + un % del resto (se cocinan en paralelo)
     if not units: return 0
     m = max(units); return min(90, math.ceil(m + (sum(units) - m) * pct / 100))
+def tz_of(r):
+    try: return fiscal.ZoneInfo(r.timezone or "UTC")
+    except Exception: return fiscal.ZoneInfo("UTC")
+def local_today(r): return datetime.now(tz_of(r)).strftime("%Y-%m-%d")
+def local_midnight(r):  # medianoche local del restaurante, como hora UTC sin zona (asi se guardan las fechas)
+    n = datetime.now(tz_of(r)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return n.astimezone(fiscal.ZoneInfo("UTC")).replace(tzinfo=None)
 def current_day(db, r): return db.exec(select(BusinessDay).where(BusinessDay.restaurant_id == r.id, BusinessDay.closed_at == None).order_by(BusinessDay.id.desc())).first()  # noqa: E711
 def ensure_day(db, r):
     d = current_day(db, r)
@@ -186,7 +198,7 @@ def since(db, r):  # sin dia abierto, "hoy" empieza al cerrar el ultimo dia (asi
     d = current_day(db, r)
     if d: return d, d.opened_at
     last = db.exec(select(BusinessDay).where(BusinessDay.restaurant_id == r.id).order_by(BusinessDay.id.desc())).first()
-    return None, (last.closed_at if last and last.closed_at else now().replace(hour=0, minute=0, second=0, microsecond=0))
+    return None, (last.closed_at if last and last.closed_at else local_midnight(r))
 def set_status(o, status):
     o.status = status
     if status == "preparing" and not o.started_at: o.started_at = now()
@@ -216,16 +228,26 @@ def etaof(lines, r): return eta_minutes([it.prep_minutes for it, q_, _, _ in lin
 @app.post("/api/r/{slug}/orders", status_code=201)
 def create_order(body: OrderIn, request: Request, bg: BackgroundTasks, r=Depends(rest), db=Depends(get_db)):
     limit(request, "order", 8); need_active(r)
+    if body.request_id:  # el mismo pedido reenviado (p. ej. tras perder la conexion) no se duplica
+        dup = db.exec(select(Order).where(Order.restaurant_id == r.id, Order.request_id == body.request_id)).first()
+        if dup: return {"number": dup.number, "track_code": dup.track_code, "total_cents": dup.total_cents, "eta_minutes": dup.eta_minutes}
     if not body.customer_name.strip(): raise HTTPException(422, "Nombre obligatorio")
     nums = {t.number for t in db.exec(select(DiningTable).where(DiningTable.restaurant_id == r.id))}
     if body.channel == "table" and (not body.table_no.strip().isdigit() or int(body.table_no) not in nums): raise HTTPException(422, "Mesa no valida")
     lines, subtotal = build_lines(db, r, body.lines)
     if body.tip_cents > subtotal: raise HTTPException(422, "Propina no valida")
-    ensure_day(db, r); day = now().strftime("%Y-%m-%d"); eta = etaof(lines, r)
+    fee = 0
+    if body.channel == "delivery":
+        if not r.delivery_on: raise HTTPException(422, "delivery_off")
+        if len(body.phone.strip()) < 6 or len(body.address.strip()) < 5: raise HTTPException(422, "delivery_data")
+        if subtotal < r.delivery_min_cents: raise HTTPException(422, "delivery_min")
+        fee = r.delivery_fee_cents
+    ensure_day(db, r); day = local_today(r); eta = etaof(lines, r) + (15 if body.channel == "delivery" else 0)
     for _ in range(5):  # numero de pedido: unico por restaurante y dia, reintento si hay colision
         n = (db.exec(select(func.max(Order.number)).where(Order.restaurant_id == r.id, Order.day == day)).one() or 0) + 1
         o = Order(restaurant_id=r.id, day=day, number=n, track_code=secrets.token_urlsafe(6), channel=body.channel, table_no=body.table_no.strip(), customer_name=body.customer_name.strip(),
-                  note=body.note.strip(), payment_method=body.payment_method, tip_cents=body.tip_cents, eta_minutes=eta, total_cents=subtotal)
+                  note=body.note.strip(), payment_method=body.payment_method, tip_cents=body.tip_cents, eta_minutes=eta, total_cents=subtotal + fee,
+                  phone=body.phone.strip(), address=body.address.strip(), delivery_fee_cents=fee, request_id=body.request_id or None)
         try: db.add(o); db.commit(); break
         except IntegrityError: db.rollback()
     else: raise HTTPException(503, "Intentalo de nuevo")
@@ -238,7 +260,7 @@ def replace_lines(db, r, o, lines_in, bg):
     lines, sub = build_lines(db, r, lines_in)
     for l in db.exec(select(OrderLine).where(OrderLine.order_id == o.id)).all(): db.delete(l)
     for it, q_, u, op in lines: db.add(OrderLine(order_id=o.id, item_id=it.id, name=it.name, name_en=it.name_en, qty=q_, price_cents=u, options=json.dumps(op)))
-    o.total_cents = sub; o.tip_cents = min(o.tip_cents, sub); o.eta_minutes = etaof(lines, r); o.revision += 1; o.modified_at = now()
+    o.total_cents = sub + o.delivery_fee_cents; o.tip_cents = min(o.tip_cents, sub); o.eta_minutes = etaof(lines, r); o.revision += 1; o.modified_at = now()
     db.add(o); db.commit(); bg.add_task(hub.pub, f"k:{r.id}"); bg.add_task(hub.pub, f"t:{o.track_code}")
 @app.put("/api/r/{slug}/track/{code}/items")
 def customer_modify(code: str, b: LinesIn, request: Request, bg: BackgroundTasks, r=Depends(rest), db=Depends(get_db)):
@@ -259,7 +281,9 @@ def pack(o, lines): return {**o.model_dump(exclude={"restaurant_id"}), "lines": 
 def track(code: str, r=Depends(rest), db=Depends(get_db)):
     o = db.exec(select(Order).where(Order.restaurant_id == r.id, Order.track_code == code)).first()
     if not o: raise HTTPException(404, "Pedido no encontrado")
-    d = pack(o, db.exec(select(OrderLine).where(OrderLine.order_id == o.id)).all()); d.pop("id"); return d
+    d = pack(o, db.exec(select(OrderLine).where(OrderLine.order_id == o.id)).all()); d.pop("id"); d.pop("request_id", None)
+    d["reviews"] = {str(x.item_id): x.rating for x in db.exec(select(Review).where(Review.order_id == o.id)).all()}; d["can_review"] = o.status in ("ready", "done"); d["currency"] = r.currency
+    return d
 
 ROLE_PAGE = {"owner": "admin", "cashier": "admin", "waiter": "waiter", "kitchen": "kitchen"}
 def finish_login(db, request, r, u, code):  # comun a los dos logins; la contrasena ya esta comprobada
@@ -304,7 +328,10 @@ def central_login(body: CentralLoginIn, request: Request, db=Depends(get_db)):
     if not ok:
         for u, _ in found: failed(request, f"u:{u.id}")
         raise HTTPException(401, "Usuario o contrasena incorrectos")
-    if len(ok) > 1: raise HTTPException(409, "need_code")  # p. ej. copia restaurada: usar email@codigo
+    if len(ok) > 1:
+        orgs = {r.org_id for _, r in ok}
+        if len(orgs) == 1 and None not in orgs and all(u.role == "owner" for u, _ in ok): ok = sorted(ok, key=lambda x: x[1].id)[:1]  # dueno de varias sedes: entra en la principal
+        else: raise HTTPException(409, "need_code")  # p. ej. copia restaurada: usar email@codigo
     u, r = ok[0]
     return finish_login(db, request, r, u, body.code)
 
@@ -315,7 +342,10 @@ def signup(b: SignupIn, request: Request, db=Depends(get_db)):
     if code:
         ag = db.exec(select(console.PlatformAccount).where(console.PlatformAccount.code == code, console.PlatformAccount.role == "agent", console.PlatformAccount.active == 1)).first()
         if not ag: raise HTTPException(422, "agent_code")
-    r = console.new_restaurant(db, b.restaurant_name, b.email, hp(b.password), b.tables, ag.id if ag else None, b.contact_name, b.phone, b.city)
+    if b.currency not in console.CURRENCIES: raise HTTPException(422, "currency")
+    r = console.new_restaurant(db, b.restaurant_name, b.email, hp(b.password), b.tables, ag.id if ag else None, b.contact_name, b.phone, b.city, b.currency, b.timezone)
+    mailer.notify(b.email.strip().lower(), "We received your request / Recibimos tu solicitud", f"Hello {b.contact_name or ''},\nWe received your request for {r.name}. We will check your details and email you as soon as your account is active.\n\nThank you.")
+    mailer.notify(os.getenv("ADMIN_EMAIL", console.DEFAULT_ADMIN), f"New restaurant request: {r.name}", f"{r.name}\n{b.email}\n{b.contact_name} {b.phone} {b.city}\nCurrency {b.currency}, time zone {b.timezone}\nApprove it in the software admin panel.")
     return {"slug": r.slug, "status": r.status}  # sin sesion: primero lo aprueba el admin del software
 
 @app.post("/api/r/{slug}/track/{code}/cancel")
@@ -397,7 +427,7 @@ def day_report(db, r, start, end=None):
             "expenses_cents": sum(e.amount_cents for e in ex), "expenses_cash_cents": sum(e.amount_cents for e in ex if e.method == "cash"), "net_cents": cash + card - sum(e.amount_cents for e in ex), "top": top.most_common(5)}
 def day_snapshot(db, r, day, end=None):
     end = end or day.closed_at or now(); rep = day_report(db, r, day.opened_at, end); expected = day.opening_cash_cents + rep["cash_cents"] - rep["expenses_cash_cents"]
-    return {"restaurant": {"name": r.name}, "opened_at": day.opened_at.isoformat(), "closed_at": end.isoformat(), "opening_cash_cents": day.opening_cash_cents, "expected_cash_cents": expected,
+    return {"restaurant": {"name": r.name}, "currency": r.currency, "opened_at": day.opened_at.isoformat(), "closed_at": end.isoformat(), "opening_cash_cents": day.opening_cash_cents, "expected_cash_cents": expected,
             "counted_cash_cents": day.counted_cash_cents, "difference_cents": None if day.counted_cash_cents is None else day.counted_cash_cents - expected, "notes": day.notes, **rep}
 @app.get("/api/r/{slug}/owner/report")
 def report(r=Depends(owner), db=Depends(get_db)):
@@ -448,7 +478,7 @@ def day_report_json(code: str, r=Depends(rest), db=Depends(get_db)): return day_
 DT = {"es": {"t": "CIERRE DE CAJA", "per": "Periodo", "ord": "Pedidos", "can": "Cancelados", "sal": "Ventas", "tip": "Propinas", "cash": "Cobrado en efectivo", "card": "Cobrado con tarjeta", "col": "Total cobrado", "exp": "Gastos", "net": "Resultado (cobrado - gastos)", "op": "Efectivo inicial", "ex": "Efectivo esperado en caja", "co": "Efectivo contado", "df": "Diferencia", "unp": "Pendiente de cobro", "top": "Mas vendidos", "nt": "Notas", "doc": "Documento interno, no es una factura."},
       "en": {"t": "DAILY CLOSING", "per": "Period", "ord": "Orders", "can": "Cancelled", "sal": "Sales", "tip": "Tips", "cash": "Collected in cash", "card": "Collected by card", "col": "Total collected", "exp": "Expenses", "net": "Result (collected - expenses)", "op": "Opening cash", "ex": "Expected cash in drawer", "co": "Counted cash", "df": "Difference", "unp": "Pending payment", "top": "Top sellers", "nt": "Notes", "doc": "Internal document, not an invoice."}}
 def day_pdf(d, lang):
-    L = lambda s_: str(s_ or "").encode("latin-1", "replace").decode("latin-1"); T = DT[lang]; E = lambda c: "-" if c is None else f"{c / 100:.2f}".replace(".", ",") + " EUR"
+    L = lambda s_: str(s_ or "").encode("latin-1", "replace").decode("latin-1"); T = DT[lang]; E = lambda c: "-" if c is None else f"{c / 100:.2f}" + " " + d.get("currency", "EUR")
     pdf = FPDF(); pdf.set_margins(15, 15, 15); pdf.add_page()
     def line(txt, size=10, style="", align="L", h=6): pdf.set_font("Helvetica", style, size); pdf.cell(0, h, L(txt), align=align, new_x="LMARGIN", new_y="NEXT")
     def row(a, b, bold=False): pdf.set_font("Helvetica", "B" if bold else "", 10); pdf.cell(120, 6, L(a)); pdf.cell(0, 6, L(b), align="R", new_x="LMARGIN", new_y="NEXT")
@@ -472,21 +502,14 @@ def day_pdf_route(code: str, lang: str = "es", dl: int = 0, r=Depends(rest), db=
 @app.get("/r/{slug}/day/{code}")
 def page_day(slug: str, code: str): return FileResponse(ROOT / "static/dayreport.html")
 def send_mail(to, subject, body, pdf, fname, subtype="pdf"):
-    host = os.getenv("SMTP_HOST")
-    if not host: raise HTTPException(503, "Correo no configurado")
-    msg = EmailMessage(); msg["From"] = os.getenv("SMTP_FROM", os.getenv("SMTP_USER", "")); msg["To"] = to; msg["Subject"] = subject; msg.set_content(body)
-    if pdf is not None: msg.add_attachment(pdf, maintype="application", subtype=subtype, filename=fname)
-    try:
-        with smtplib.SMTP(host, int(os.getenv("SMTP_PORT", "587")), timeout=20) as s:
-            s.starttls()
-            if os.getenv("SMTP_USER"): s.login(os.getenv("SMTP_USER"), os.getenv("SMTP_PASS", ""))
-            s.send_message(msg)
+    if not mailer.configured(): raise HTTPException(503, "Correo no configurado")
+    try: mailer.send(to, subject, body, pdf, fname, subtype)
     except Exception: raise HTTPException(502, "No se pudo enviar el correo")
 @app.post("/api/r/{slug}/owner/days/{did}/email")
 def day_email(did: int, b: EmailIn, request: Request, r=Depends(owner), db=Depends(get_db)):
     limit(request, "mail", 10, 3600); d = db.get(BusinessDay, did)
     if not d or d.restaurant_id != r.id or not d.closed_at: raise HTTPException(404)
-    j = json.loads(d.report_json); E = lambda c: f"{c / 100:.2f} EUR"
+    j = json.loads(d.report_json); E = lambda c: f"{c / 100:.2f} {r.currency}"
     body = f"{r.name} - {DT[b.lang]['t']}\n{DT[b.lang]['sal']}: {E(j['sales_cents'])}\n{DT[b.lang]['col']}: {E(j['collected_cents'])}\n{DT[b.lang]['exp']}: {E(j['expenses_cents'])}\n{DT[b.lang]['net']}: {E(j['net_cents'])}"
     send_mail(b.to, f"{r.name} - {DT[b.lang]['t']} {j['closed_at'][:10]}", body, day_pdf(j, b.lang), f"cierre-{j['closed_at'][:10]}.pdf"); return {"ok": True}
 
@@ -532,7 +555,7 @@ def owner_order_update(oid: int, b: OwnerOrderIn, bg: BackgroundTasks, r=Depends
 def receipt_data(r, code, db):
     o = db.exec(select(Order).where(Order.restaurant_id == r.id, Order.track_code == code)).first()
     if not o: raise HTTPException(404, "Recibo no encontrado")
-    d = pack(o, db.exec(select(OrderLine).where(OrderLine.order_id == o.id)).all()); d.pop("id"); d["restaurant"] = {"name": r.name, "legal_name": r.legal_name, "nif": r.nif, "address": r.address}
+    d = pack(o, db.exec(select(OrderLine).where(OrderLine.order_id == o.id)).all()); d.pop("id"); d["restaurant"] = {"name": r.name, "legal_name": r.legal_name, "nif": r.nif, "address": r.address, "currency": r.currency, "logo": r.logo}; d.pop("request_id", None)
     inv = db.exec(select(Invoice).where(Invoice.restaurant_id == r.id, Invoice.order_id == o.id, Invoice.kind == "F2").order_by(Invoice.id.desc())).first()
     if inv:
         rc = db.exec(select(Invoice).where(Invoice.rectifies_id == inv.id)).first()
@@ -544,7 +567,7 @@ def receipt_json(code: str, r=Depends(rest), db=Depends(get_db)): return receipt
 RC = {"es": {"fs": "FACTURA SIMPLIFICADA", "pre": "PRE-CUENTA (no es una factura)", "tb": "Mesa", "tk": "Para llevar", "tot": "TOTAL", "tip": "Propina voluntaria (fuera de la factura)", "base": "Base imponible", "vat": "IVA", "paid": "PAGADO", "unp": "PENDIENTE DE PAGO", "cash": "Efectivo", "card": "Tarjeta", "thx": "Gracias por su visita", "rect": "ANULADA (factura rectificativa)", "hash": "Huella"},
       "en": {"fs": "SIMPLIFIED INVOICE", "pre": "BILL (not an invoice)", "tb": "Table", "tk": "Takeaway", "tot": "TOTAL", "tip": "Voluntary tip (outside the invoice)", "base": "Taxable base", "vat": "VAT", "paid": "PAID", "unp": "PAYMENT PENDING", "cash": "Cash", "card": "Card", "thx": "Thank you for your visit", "rect": "CANCELLED (corrective invoice)", "hash": "Fingerprint"}}
 def receipt_pdf(d, lang):
-    L = lambda s_: (s_ or "").encode("latin-1", "replace").decode("latin-1"); T = RC[lang]; eur_ = lambda c: f"{c / 100:.2f}".replace(".", ",") + " EUR"; inv = d.get("invoice"); R = d["restaurant"]
+    L = lambda s_: (s_ or "").encode("latin-1", "replace").decode("latin-1"); T = RC[lang]; eur_ = lambda c: f"{c / 100:.2f} " + d["restaurant"].get("currency", "EUR"); inv = d.get("invoice"); R = d["restaurant"]
     nm = lambda l: (l["name_en"] if lang == "en" and l.get("name_en") else l["name"]); ops = lambda l: [(x or l["options"][i]) for i, x in enumerate(l["options_en"])] if lang == "en" else l["options"]
     rows = sum(1 + (1 if l["options"] else 0) for l in d["lines"]); pdf = FPDF(format=(80, 135 + rows * 6)); pdf.set_margins(5, 5, 5); pdf.set_auto_page_break(False); pdf.add_page()
     def line(txt, size=9, style="", align="L", h=5): pdf.set_font("Helvetica", style, size); pdf.cell(0, h, L(txt), align=align, new_x="LMARGIN", new_y="NEXT")
@@ -634,7 +657,7 @@ class MyPwIn(BaseModel): password: str = Field(max_length=100); new: str = Field
 def my_password(b: MyPwIn, request: Request, ru=Depends(me_dep), db=Depends(get_db)):
     r, u = ru; check_lock(request, f"u:{u.id}")
     if not vp(b.password, u.password_hash): failed(request, f"u:{u.id}"); raise HTTPException(422, "Contrasena actual incorrecta")
-    u.password_hash = hp(b.new); db.add(u); db.commit(); db.refresh(u); return {"token": make_token(r, u)}
+    u.password_hash = hp(b.new); db.add(u); db.commit(); db.refresh(u); console.sync_owner(db, u); return {"token": make_token(r, u)}
 @app.get("/api/r/{slug}/owner/proofs")
 def proofs_list(r=Depends(owner), db=Depends(get_db)):
     return [console.proof_dict(p) for p in db.exec(select(PaymentProof).where(PaymentProof.restaurant_id == r.id).order_by(PaymentProof.id.desc()).limit(20))]
@@ -775,7 +798,9 @@ def backup_email(b: BackupMailIn, r=Depends(owner), db=Depends(get_db)): r.backu
 # ---------------- suscripcion: duenos y consola de plataforma ----------------
 class CheckoutIn(BaseModel): plan: str = Field(max_length=20); cycle: str = Field("month", pattern="^(month|year)$")
 @app.get("/api/plans")
-def public_plans(db=Depends(get_db)): return [plan_dict(p) for p in db.exec(select(Plan).where(Plan.active == 1, Plan.public == 1).order_by(Plan.sort, Plan.id)).all()]
+def public_plans(db=Depends(get_db)):
+    cur = console.billing_currency(db)
+    return [{**plan_dict(p), "currency": cur} for p in db.exec(select(Plan).where(Plan.active == 1, Plan.public == 1).order_by(Plan.sort, Plan.id)).all()]
 @app.get("/pricing")
 def page_pricing(): return FileResponse(ROOT / "static/pricing.html")
 
@@ -787,19 +812,19 @@ def subscription(r=Depends(owner), db=Depends(get_db)):
             "cycle": r.billing_cycle, "discount_pct": r.discount_pct, "cancel_at_period_end": bool(r.cancel_at_period_end), "price_month_cents": p.price_month_cents if p else 0, "price_year_cents": p.price_year_cents if p else 0,
             "max_tables": r.max_tables, "max_staff": r.max_staff, "staff_count": len(db.exec(select(User).where(User.restaurant_id == r.id, User.role != "owner")).all()),
             "tables_used": len(db.exec(select(DiningTable).where(DiningTable.restaurant_id == r.id)).all()), "features": billing.features(db, r), "stripe": billing.stripe_on(), "can_portal": billing.stripe_on() and bool(r.stripe_customer_id),
-            "instructions": os.getenv("PAYMENT_INSTRUCTIONS", ""), "payments": [{"at": x.created_at.isoformat(), "amount_cents": x.amount_cents, "method": x.method, "plan": x.plan_code, "months": x.months, "reference": x.reference} for x in pays],
-            "plans": [plan_dict(x) for x in db.exec(select(Plan).where(Plan.active == 1, Plan.public == 1).order_by(Plan.sort, Plan.id)).all() if x.code != "trial"]}
+            "instructions": console.payment_instructions(db), "currency": console.billing_currency(db), "branch": bool(r.branch_of), "payments": [{"at": x.created_at.isoformat(), "amount_cents": x.amount_cents, "method": x.method, "plan": x.plan_code, "months": x.months, "reference": x.reference} for x in pays],
+            "plans": [plan_dict(x) for x in db.exec(select(Plan).where(Plan.active == 1, Plan.public == 1).order_by(Plan.sort, Plan.id)).all() if x.code != "trial"] if not r.branch_of else [plan_dict(x) for x in db.exec(select(Plan).where(Plan.code == "branch")).all()]}
 @app.post("/api/r/{slug}/owner/subscription/checkout")
 def sub_checkout(b: CheckoutIn, request: Request, r=Depends(owner), db=Depends(get_db)):
     p = billing.plan_of(db, b.plan)
-    if not p or not p.active or not p.public or p.code == "trial": raise HTTPException(422, "Plan no disponible")
+    if not p or not p.active or p.code == "trial" or (r.branch_of and p.code != "branch") or (not r.branch_of and not p.public): raise HTTPException(422, "Plan no disponible")
     amount = billing.price_cents(r, p, b.cycle)
     if billing.stripe_on():
         try: return {"mode": "stripe", "url": billing.stripe_checkout(r, p, b.cycle, base(request))}
         except Exception: raise HTTPException(502, "No se pudo iniciar el pago")
     billing.log(db, "plan_request", r.id, json.dumps({"plan": p.code, "cycle": b.cycle, "amount_cents": amount, "restaurant": r.name}))
     link = p.pay_link_year if b.cycle == "year" else p.pay_link_month
-    return {"mode": "link", "url": link, "amount_cents": amount} if link else {"mode": "manual", "amount_cents": amount, "instructions": os.getenv("PAYMENT_INSTRUCTIONS", "")}
+    return {"mode": "link", "url": link, "amount_cents": amount} if link else {"mode": "manual", "amount_cents": amount, "instructions": console.payment_instructions(db)}
 @app.post("/api/r/{slug}/owner/subscription/portal")
 def sub_portal(request: Request, r=Depends(owner)):
     if not (billing.stripe_on() and r.stripe_customer_id): raise HTTPException(409, "No disponible")
@@ -825,6 +850,8 @@ async def stripe_webhook(request: Request, db=Depends(get_db)):
     if not billing.verify_stripe(payload, request.headers.get("stripe-signature", ""), secret): raise HTTPException(400, "firma invalida")
     return {"ok": True, "result": billing.handle_stripe_event(db, json.loads(payload))}
 
+@app.get("/sw.js")
+def service_worker(): return FileResponse(ROOT / "static/sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 @app.get("/platform")
 def page_platform(): return FileResponse(ROOT / "static/platform.html")
 @app.get("/agent")
@@ -846,4 +873,6 @@ def page_waiter(slug: str): return FileResponse(ROOT / "static/waiter.html")
 def page_ticket(slug: str): return FileResponse(ROOT / "static/ticket.html")
 console.send_mail = lambda *a: send_mail(*a)
 app.include_router(console.router)
+from . import extras  # noqa: E402  (usa las dependencias definidas arriba)
+app.include_router(extras.router)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")

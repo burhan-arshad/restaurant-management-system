@@ -41,3 +41,22 @@ def copy_uploads(old_rid, new_rid):
     src = uploads_dir() / str(int(old_rid))
     if src.is_dir(): shutil.copytree(src, uploads_dir() / str(int(new_rid)), dirs_exist_ok=True)
 def delete_uploads(rid): shutil.rmtree(uploads_dir() / str(int(rid)), ignore_errors=True)
+
+# ---- logotipo y fotos de platos (PNG, JPG o WEBP; el contenido manda, no el nombre)
+MAX_IMAGE = 1024 * 1024
+IMAGE_QUOTA = int(os.getenv("IMAGE_QUOTA_MB", "100")) * 1024 * 1024
+def image_kind(data):
+    if data.startswith(b"\x89PNG\r\n\x1a\n"): return "png", "image/png"
+    if data.startswith(b"\xff\xd8\xff"): return "jpg", "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP": return "webp", "image/webp"
+    return None
+def save_image(rid, data):
+    if not data: raise HTTPException(422, "Archivo vacio")
+    if len(data) > MAX_IMAGE: raise HTTPException(413, "Imagen demasiado grande (max 1 MB)")
+    kind = image_kind(data)
+    if not kind: raise HTTPException(422, "Solo PNG, JPG o WEBP")
+    d = folder(rid, "img")
+    if dir_size(d) + len(data) > IMAGE_QUOTA: raise HTTPException(413, "Espacio de imagenes agotado")
+    name = f"i{secrets.token_hex(10)}.{kind[0]}"; (d / name).write_bytes(data); return name
+def delete_image(rid, name):
+    if name and re.fullmatch(r"i[0-9a-f]{20}\.(png|jpg|webp)", name): (folder(rid, "img") / name).unlink(missing_ok=True)
