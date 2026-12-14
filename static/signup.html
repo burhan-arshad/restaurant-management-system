@@ -39,7 +39,7 @@
     </main>
     <script src="/static/common.js"></script>
     <script>
-        ap(); langBox(); $("#lang").innerHTML = langOptions(browserLang()); $("#cur").innerHTML = curOptions(TZ_CUR[myTZ()] || ""); $("#tz").innerHTML = tzOptions(myTZ());
+        ap(); langBox(); $("#lang").innerHTML = langOptions(LG); fetch("/api/languages").then(r => r.json()).then(L => { $("#lang").innerHTML = langOptions(LG, L) }).catch(() => { }); $("#cur").innerHTML = curOptions(TZ_CUR[myTZ()] || ""); $("#tz").innerHTML = tzOptions(myTZ());
         $("#f").onsubmit = async e => {
             e.preventDefault(); const f = e.target, er = $("#er"); er.textContent = "";
             const r = await fetch("/api/signup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ restaurant_name: f.n.value, email: f.e.value, password: f.p.value, tables: +f.t.value, contact_name: f.c.value, phone: f.ph.value, city: f.city.value, language: f.lang.value, currency: f.cur.value, timezone: f.tz.value, agent_code: f.ag.value }) });

@@ -63,7 +63,7 @@ def csv_safe(v):  # evita formulas en Excel (=, +, -, @) con datos escritos por 
 CSP = ("default-src 'self'; script-src 'self' 'nonce-{n}' 'wasm-unsafe-eval' blob: https://www.gstatic.com; script-src-attr 'none'; "
        "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob: https://www.gstatic.com; "
        "worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'none'; form-action 'self'")
-UPLOAD = re.compile(r"^/api/.*/(proofs|proof|model|image|logo)$")
+UPLOAD = re.compile(r"^/api/.*/(proofs|proof|model|image|logo|menu/import)$")
 
 GUESS = re.compile(r"^/(api/r/[^/]+/(track|receipt|day-report|reservations)/|r/[^/]+/(receipt|day)/)")
 def _guess_key(scope): return ("guess", client_ip(Request(scope)))

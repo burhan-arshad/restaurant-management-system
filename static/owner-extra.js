@@ -66,7 +66,7 @@ async function profileCard() {
   <div style="display:flex;gap:12px;align-items:center;margin:10px 0">${p.logo ? `<img src="/r/${SLUG}/img/${p.logo}" alt="" style="height:56px;max-width:140px;object-fit:contain;border-radius:8px;background:#fff">` : ""}<label class="btn ghost sm">${tr("logoUp")}<input type="file" id="logofile" accept="image/png,image/jpeg,image/webp" hidden></label>${p.logo ? `<button class="btn ghost sm" id="logodel">${tr("logoDel")}</button>` : ""}</div>
   <p class="mut" style="font-size:.8rem;margin-bottom:10px">${tr("logoHelp")}</p>
   <form id="prf" style="display:grid;gap:10px"><label>${tr("prName")}<input name="name" value="${esc(p.name)}" minlength="2" maxlength="60" required></label>
-  <label>${tr("prLang")}<select name="language">${langOptions(p.language || LG)}</select></label><label>${tr("prCur")}<select name="currency">${curOptions(p.currency)}</select></label><label>${tr("prTz")}<select name="timezone">${tzOptions(p.timezone)}</select></label>
+  <label>${tr("prLang")}<select name="language">${langOptions(p.language || LG, p.languages)}</select></label><label>${tr("prCur")}<select name="currency">${curOptions(p.currency)}</select></label><label>${tr("prTz")}<select name="timezone">${tzOptions(p.timezone)}</select></label>
   <label class="tg"><input type="checkbox" name="delivery_on" ${p.delivery_on ? "checked" : ""}> ${tr("prDelOn")}</label>
   <label>${tr("prFee")}<input name="fee" type="number" min="0" step="0.01" value="${cents(p.delivery_fee_cents)}"></label><label>${tr("prMin")}<input name="min" type="number" min="0" step="0.01" value="${cents(p.delivery_min_cents)}"></label>
   <label class="tg"><input type="checkbox" name="reservations_on" ${p.reservations_on ? "checked" : ""}> ${tr("prResOn")}</label>
@@ -85,7 +85,7 @@ function bulkCard() {
 }
 /* ---- reservas */
 async function loadRes() {
-  const host = document.getElementById("x-res"), L = await oapi("/owner/reservations?scope=" + (OX.all ? "all" : "upcoming")), when = d => new Date(d).toLocaleString(LG == "es" ? "es-ES" : "en-GB", { dateStyle: "medium", timeStyle: "short" });
+  const host = document.getElementById("x-res"), L = await oapi("/owner/reservations?scope=" + (OX.all ? "all" : "upcoming")), when = d => new Date(d).toLocaleString(LOCD(), { dateStyle: "medium", timeStyle: "short" });
   const off = RINFO && !RINFO.reservations ? `<p class="mut" style="margin-bottom:10px">${tr("rsOff")}</p>` : "";
   host.innerHTML = `${off}<div class="row" style="display:flex;gap:8px;margin-bottom:10px"><h2 style="flex:1">${tr("rsH")}</h2><button class="btn ghost sm" data-rsall="${OX.all ? 0 : 1}">${OX.all ? tr("rsUp") : tr("rsAll")}</button></div>` +
     (L.length ? L.map(x => `<div class="card" style="margin-bottom:10px"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><b style="flex:1">${esc(when(x.at))} · ${esc(fillN(tr("rsGuests"), { n: x.guests }))}</b><span class="pill">${esc(tr("rs_" + x.status))}</span></div><p>${esc(x.name)} · <a href="tel:${esc(x.phone)}">${esc(x.phone)}</a>${x.email ? " · " + esc(x.email) : ""}</p>${x.note ? `<p class="mut">${esc(x.note)}</p>` : ""}

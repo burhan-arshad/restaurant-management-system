@@ -106,7 +106,7 @@
         langBox(); const CODE = location.pathname.split("/")[4];
         (async () => {
             try {
-                const j = await api("/day-report/" + CODE); if (useLang(j.language)) return; setCur(j.currency); const e = eur, row = (a, b, bd) => `<div class="r ${bd ? "b" : ""}"><span>${a}</span><span>${b}</span></div>`, dt = d => new Date(d + "Z").toLocaleString(LG == "en" ? "en-GB" : "es-ES", { dateStyle: "short", timeStyle: "short" });
+                const j = await api("/day-report/" + CODE); if (useLang(j.language)) return; setCur(j.currency); const e = eur, row = (a, b, bd) => `<div class="r ${bd ? "b" : ""}"><span>${a}</span><span>${b}</span></div>`, dt = d => new Date(d + "Z").toLocaleString(LOCD(), { dateStyle: "short", timeStyle: "short" });
                 $("#pr").textContent = tr("rcPrint"); $("#pdf").textContent = tr("rcPdf"); $("#wa").textContent = tr("rcWa"); $("#pr").onclick = () => print(); $("#pdf").href = `/r/${SLUG}/day/${CODE}.pdf?lang=${LG}&dl=1`;
                 const txt = tr("waMsgDay").replace("{d}", j.closed_at.slice(0, 10)).replace("{r}", j.restaurant.name).replace("{c}", e(j.collected_cents)).replace("{e}", e(j.expenses_cents)).replace("{n}", e(j.net_cents)); $("#wa").href = "https://wa.me/?text=" + encodeURIComponent(txt + "\n" + location.origin + location.pathname + "?lang=" + LG);
                 $("#p").innerHTML = `<h1>${esc(j.restaurant.name)}</h1><div class="c b" style="margin-top:4px">${tr("dRepT")}</div><div class="c sm">${tr("dPer")}: ${dt(j.opened_at)} → ${dt(j.closed_at)}</div><hr>

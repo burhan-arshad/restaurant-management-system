@@ -547,7 +547,8 @@ textarea:focus {
 
 .li {
     display: flex;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 8px 10px;
     align-items: center;
     justify-content: space-between;
     padding: 10px 0;
@@ -1232,4 +1233,21 @@ a.btn {
 
 .hid {
     display: none !important
+}
+
+/* movil: nada se sale de la pantalla (filas con muchos botones, tablas, imagenes, textos largos) */
+html, body { max-width: 100%; overflow-x: hidden }
+img, video, svg, canvas, model-viewer { max-width: 100% }
+.li > span { min-width: 0; overflow-wrap: anywhere }
+.li .btn.sm { white-space: nowrap }
+.li > span[style*="flex:1"] { flex: 1 1 140px !important }
+.card table, .tbl { display: block; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch }
+input, select, textarea, button { max-width: 100% }
+.imp { display: grid; gap: 10px }
+.imp .row .btn { flex: 1 1 140px }
+.imp table { font-size: .8rem }
+@media(max-width:520px) {
+    .card { padding-left: 14px; padding-right: 14px }
+    .row .btn { flex: 1 1 120px }
+    h1 { overflow-wrap: anywhere }
 }

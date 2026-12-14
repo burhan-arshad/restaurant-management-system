@@ -579,9 +579,175 @@ def test_restaurant_language():
         r2 = c.post("/api/signup", json={**base, "restaurant_name": "Lingua Dos", "email": "l2@l.com"}); approve(c, r2.json()["slug"])
         assert c.get(f"/api/r/{r2.json()['slug']}/menu").json()["restaurant"]["language"] == "en"  # por defecto ingles
         w = {"Authorization": "Bearer " + c.post(f"/api/r/{slug}/login", json={"username": "l1@l.com", "password": "Lengua-fuerte-1"}).json()["token"]}
-        p = c.get(f"/api/r/{slug}/owner/profile", headers=w).json(); assert p["language"] == "es" and "en" in p["languages"]
+        p = c.get(f"/api/r/{slug}/owner/profile", headers=w).json(); assert p["language"] == "es" and "en" in [x["code"] for x in p["languages"]]
         put = {"name": p["name"], "currency": "USD", "timezone": "UTC", "language": "en"}
         assert c.put(f"/api/r/{slug}/owner/profile", json={**put, "language": "zz"}, headers=w).status_code in (422,)
         assert c.put(f"/api/r/{slug}/owner/profile", json=put, headers=w).status_code == 200 and c.get(f"/api/r/{slug}/menu").json()["restaurant"]["language"] == "en"
         # las paginas ya no tienen selector ES/EN
         for path in ("/", "/signup", "/pricing", f"/r/{slug}", f"/r/{slug}/kitchen", f"/r/{slug}/waiter", f"/r/{slug}/admin"): assert 'data-l="es"' not in c.get(path).text, path
+
+def test_auto_translation_and_more_languages():
+    import time, re
+    import app.main as mm, app.translate as T, app.langs as L
+    mm.HITS.clear(); calls = []
+    def fake(texts, target, source): calls.append((target, len(texts))); return ["[%s] %s" % (target, t) for t in texts]
+    old = dict(T.PROVIDERS); T.PROVIDERS["claude"] = fake
+    def wait(fn, n=100):
+        for _ in range(n):
+            v = fn()
+            if v: return v
+            time.sleep(0.1)
+        raise AssertionError("timeout")
+    with TestClient(app) as c:
+        H = admin_headers(c)
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        assert c.post("/api/platform/languages/fr", headers=H).status_code == 503              # sin proveedor no se puede generar
+        assert c.post("/api/platform/languages/fr").status_code in (401, 403)                   # solo el admin
+        base = {"restaurant_name": "Auto Tr", "email": "at@l.com", "password": "Lengua-fuerte-1", "currency": "USD", "timezone": "UTC"}
+        slug = c.post("/api/signup", json=base).json()["slug"]; approve(c, slug)
+        w = {"Authorization": "Bearer " + c.post(f"/api/r/{slug}/login", json={"username": "at@l.com", "password": "Lengua-fuerte-1"}).json()["token"]}
+        cid = c.post(f"/api/r/{slug}/owner/categories", json={"name": "Mains"}, headers=w).json()["id"]
+        iid = c.post(f"/api/r/{slug}/owner/items", json={"category_id": cid, "name": "Chicken karahi", "description": "Spicy and rich", "price_cents": 1500}, headers=w).json()["id"]
+        m = c.get(f"/api/r/{slug}/menu?lang=es").json(); assert "translating" not in m and m["categories"][0]["items"][0]["name"] == "Chicken karahi"  # sin proveedor: original
+        os.environ["ANTHROPIC_API_KEY"] = "test"
+        # 1) idioma de la interfaz: se genera una vez y queda guardado
+        assert c.post("/api/platform/languages/fr", headers=H).status_code == 200
+        try: wait(lambda: next(x for x in c.get("/api/platform/languages", headers=H).json()["languages"] if x["code"] == "fr")["ready"])
+        except AssertionError: raise AssertionError(L.STATE)
+        js = c.get("/i18n/fr.js"); assert js.status_code == 200 and 'XT.I18N["fr"]' in js.text and "[fr] " in js.text
+        assert "fr" in [x["code"] for x in c.get("/api/languages").json()]
+        pg = c.get("/", headers={"Accept-Language": "fr-FR,fr;q=0.9"}).text
+        assert '<meta name="rlang" content="fr">' in pg and re.search(r'<script nonce="[^"]+" src="/i18n/fr.js">', pg)
+        assert '<meta name="rlang" content="en">' in c.get("/", headers={"Accept-Language": "ja"}).text   # idioma no listo -> ingles
+        # 2) un plato se escribe UNA vez y se traduce solo, bajo demanda
+        first = c.get(f"/api/r/{slug}/menu?lang=fr").json(); assert first.get("translating") is True
+        got = wait(lambda: (lambda x: x if not x.get("translating") else None)(c.get(f"/api/r/{slug}/menu?lang=fr").json()))
+        it = got["categories"][0]["items"][0]; assert it["name"] == "[fr] Chicken karahi" and it["description"] == "[fr] Spicy and rich" and got["categories"][0]["name"] == "[fr] Mains"
+        assert c.get(f"/api/r/{slug}/menu").json()["categories"][0]["items"][0]["name"] == "Chicken karahi"  # sin ?lang: el original
+        n = len(calls); c.get(f"/api/r/{slug}/menu?lang=fr"); time.sleep(.3); assert len(calls) == n          # ya guardado: no se vuelve a traducir
+        # 3) si el dueno edita el texto, la traduccion vieja se descarta y se rehace
+        assert c.patch(f"/api/r/{slug}/owner/items/{iid}", json={"name": "Butter karahi"}, headers=w).status_code == 200
+        wait(lambda: c.get(f"/api/r/{slug}/menu?lang=fr").json()["categories"][0]["items"][0]["name"] == "[fr] Butter karahi")
+        # 4) un restaurante puede usar el idioma nuevo; entonces no se puede borrar
+        r2 = c.post("/api/signup", json={**base, "restaurant_name": "Auto Fr", "email": "af@l.com", "language": "fr"}); assert r2.status_code == 201; approve(c, r2.json()["slug"])
+        assert c.delete("/api/platform/languages/fr", headers=H).status_code == 409
+        # 5) un restaurante en espanol con el ingles antiguo (name_en) lo sigue mostrando en ingles
+        sl = c.post("/api/signup", json={**base, "restaurant_name": "Auto Es", "email": "ae@l.com", "language": "es"}).json()["slug"]; approve(c, sl)
+        we = {"Authorization": "Bearer " + c.post(f"/api/r/{sl}/login", json={"username": "ae@l.com", "password": "Lengua-fuerte-1"}).json()["token"]}
+        cc = c.post(f"/api/r/{sl}/owner/categories", json={"name": "Platos"}, headers=we).json()["id"]
+        c.post(f"/api/r/{sl}/owner/items", json={"category_id": cc, "name": "Pollo", "name_en": "Chicken", "price_cents": 900}, headers=we)
+        assert c.get(f"/api/r/{sl}/menu?lang=en").json()["categories"][0]["items"][0]["name"] == "Chicken"
+        # un marcador {x} perdido por el proveedor descarta ese texto (se usa el original)
+        T.PROVIDERS["claude"] = lambda t, tg, sr: ["sin marcador" for _ in t]; assert T.translate(["Hi {n}"], "fr", "en") == [None]
+    T.PROVIDERS.clear(); T.PROVIDERS.update(old); os.environ.pop("ANTHROPIC_API_KEY", None)
+
+def test_gemini_provider_parsing(monkeypatch):
+    import app.translate as T, httpx
+    seen = {}
+    class R:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"candidates": [{"content": {"parts": [{"text": '["Bonjour {n}", "Plat"]'}]}}]}
+    def post(url, **kw): seen["url"] = url; seen["h"] = kw["headers"]; return R()
+    monkeypatch.setattr(httpx, "post", post); monkeypatch.setenv("GEMINI_API_KEY", "k"); monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert T.provider() == "gemini" and T.translate(["Hello {n}", "Dish"], "fr", "en") == ["Bonjour {n}", "Plat"]
+    assert "generateContent" in seen["url"] and seen["h"]["x-goog-api-key"] == "k"
+
+def test_gemini_key_pool_and_model_switching(monkeypatch):
+    import app.translate as T, app.aikeys as A, httpx
+    from datetime import timedelta
+    for v in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "DEEPL_API_KEY", "GOOGLE_TRANSLATE_API_KEY", "LIBRETRANSLATE_URL"): monkeypatch.delenv(v, raising=False)
+    calls = []; plan = {}
+    class R:
+        def __init__(s, code, text='["Bonjour"]'): s.status_code = code; s.text = text
+        def raise_for_status(s): pass
+        def json(s): return {"candidates": [{"content": {"parts": [{"text": s.text}]}}]}
+    def post(url, **kw):
+        key = kw["headers"]["x-goog-api-key"]; model = url.split("/models/")[1].split(":")[0]; calls.append((key, model)); return plan.get((key, model), R(200))
+    monkeypatch.setattr(httpx, "post", post); A.bust()
+    with TestClient(app) as c:
+        H = admin_headers(c)
+        assert c.get("/api/platform/ai").status_code in (401, 403)
+        assert T.provider() is None
+        K1, K2 = "AIzaKEYONE" + "a" * 25, "AIzaKEYTWO" + "b" * 25
+        r1 = c.post("/api/platform/ai/keys", json={"label": "one", "key": K1}, headers=H); assert r1.status_code == 201 and K1 not in r1.text
+        r2 = c.post("/api/platform/ai/keys", json={"label": "two", "key": K2, "daily_limit": 2}, headers=H); assert r2.status_code == 201
+        assert c.post("/api/platform/ai/keys", json={"key": K1}, headers=H).status_code == 409 and c.post("/api/platform/ai/keys", json={"key": "bad key!"}, headers=H).status_code == 422
+        g = c.get("/api/platform/ai", headers=H).json(); assert K1 not in str(g) and K2 not in str(g) and len(g["keys"]) == 2 and g["provider"] == "gemini" and g["model"] == "gemini-flash-lite-latest"
+        id1, id2 = r1.json()["id"], r2.json()["id"]
+        from sqlmodel import Session; from app.db import engine; from app.models import AiKey
+        with Session(engine) as db: assert K1 not in db.get(AiKey, id1).secret                  # cifrada en la base de datos
+        # reparte: usa la menos usada; con 429 pausa esa clave y sigue con la otra
+        plan[(K1, "gemini-flash-lite-latest")] = R(429, "quota exceeded per minute")
+        assert T.translate(["Hello"], "fr", "en") == ["Bonjour"] and [k for k, _ in calls][:2] == [K1, K2]   # K1 falla (429) y K2 responde
+        g = {k["id"]: k for k in c.get("/api/platform/ai", headers=H).json()["keys"]}
+        assert g[id1]["paused_until"] and not g[id2]["paused_until"] and g[id2]["used_today"] == 1
+        calls.clear(); T.translate(["Hello"], "fr", "en"); assert [k for k, _ in calls] == [K2]               # K1 sigue en pausa: ni se prueba
+        # modelo de reserva: si el principal no existe (404) se prueba el segundo
+        assert c.put("/api/platform/ai/models", json={"primary": "gemini-nope", "fallback": "gemini-flash-latest"}, headers=H).status_code == 200
+        assert c.put("/api/platform/ai/models", json={"primary": "Bad Model", "fallback": ""}, headers=H).status_code == 422
+        for k in (K1, K2): plan.pop((k, "gemini-flash-lite-latest"), None)
+        with Session(engine) as db:
+            for kk in db.exec(__import__("sqlmodel").select(AiKey)).all(): kk.cooldown_until = A.now(); kk.used_today = 0; db.add(kk)
+            db.commit()
+        for k in (K1, K2): plan[(k, "gemini-nope")] = R(404)
+        calls.clear(); assert T.translate(["Hello"], "fr", "en") == ["Bonjour"] and calls[-1][1] == "gemini-flash-latest"
+        # limite diario propio: la clave dos (limite 2) deja de usarse al llegar a el
+        assert c.put("/api/platform/ai/models", json={"primary": "gemini-flash-lite-latest", "fallback": ""}, headers=H).status_code == 200
+        assert c.patch(f"/api/platform/ai/keys/{id1}", json={"enabled": False}, headers=H).status_code == 200
+        calls.clear()
+        for _ in range(4): T.translate(["Hello"], "fr", "en")
+        assert [k for k, _ in calls].count(K2) <= 2 and all(k != K1 for k, _ in calls)
+        # clave mala (403): se pausa y no rompe nada
+        c.patch(f"/api/platform/ai/keys/{id1}", json={"enabled": True}, headers=H); plan[(K1, "gemini-flash-lite-latest")] = R(403, "API key not valid")
+        assert c.post(f"/api/platform/ai/keys/{id1}/test", headers=H).json()["ok"] is False
+        assert c.delete(f"/api/platform/ai/keys/{id1}", headers=H).status_code == 200 and c.delete(f"/api/platform/ai/keys/{id2}", headers=H).status_code == 200
+        A.bust(); assert T.provider() is None
+
+def test_csv_menu_import_export():
+    import io, zipfile
+    import app.menuimport as MI, app.main as mm
+    mm.HITS.clear()
+    with TestClient(app) as c:
+        base = {"restaurant_name": "Csv Co", "email": "csv@l.com", "password": "Lengua-fuerte-1", "currency": "USD", "timezone": "UTC"}
+        slug = c.post("/api/signup", json=base).json()["slug"]; approve(c, slug)
+        w = {"Authorization": "Bearer " + c.post(f"/api/r/{slug}/login", json={"username": "csv@l.com", "password": "Lengua-fuerte-1"}).json()["token"]}
+        U = f"/api/r/{slug}/owner/menu"
+        assert c.get(U + "/template.csv").status_code in (401, 403)
+        t = c.get(U + "/template.csv", headers=w); assert t.status_code == 200 and b"category,name,description,price" in t.content
+        png = b"\x89PNG\r\n\x1a\n" + bytes(60)
+        csvtxt = ('category;name;description;price;prep_minutes;available;allergens;image;options\n'
+                  'Mains;Karahi;"Spicy, rich";14,50;15;yes;dairy;karahi.png;"Spice (required): Mild; Hot:0.5 | Extras (multi): Naan:1.5; Rice:2"\n'
+                  'Mains;Biryani;;12.00;;no;;missing.png;\n'
+                  'Drinks;;no name;3;;;;;\n'
+                  'Drinks;Lassi;;abc;;;;;\n')
+        z = io.BytesIO()
+        with zipfile.ZipFile(z, "w") as f: f.writestr("menu.csv", csvtxt); f.writestr("photos/Karahi.PNG", png)
+        pv = c.post(U + "/import?preview=1", content=z.getvalue(), headers=w).json()
+        assert pv["preview"] and pv["created"] == 2 and len(pv["errors"]) == 2 and {e["row"] for e in pv["errors"]} == {4, 5}
+        assert c.get(f"/api/r/{slug}/menu").json()["categories"] == []                      # la vista previa no escribe nada
+        r = c.post(U + "/import", content=z.getvalue(), headers=w).json()
+        assert r["created"] == 2 and r["images"] == 1 and len(r["warnings"]) == 1 and "missing.png" in r["warnings"][0]["error"]
+        m = {x["name"]: x for cat in c.get(f"/api/r/{slug}/menu").json()["categories"] for x in cat["items"]}
+        k = m["Karahi"]; assert k["price_cents"] == 1450 and k["prep_minutes"] == 15 and k["image"] and [g["name"] for g in k["groups"]] == ["Spice", "Extras"]
+        assert k["groups"][0]["required"] and k["groups"][1]["multi"] and [(o["name"], o["price_cents"]) for o in k["groups"][1]["options"]] == [("Naan", 150), ("Rice", 200)]
+        assert m["Biryani"]["available"] is False
+        # volver a importar actualiza (no duplica); CSV simple (sin zip) tambien vale
+        r2 = c.post(U + "/import", content=b"category,name,price\nMains,Karahi,15\n", headers=w).json(); assert r2["updated"] == 1 and r2["created"] == 0
+        assert [x for cat in c.get(f"/api/r/{slug}/menu").json()["categories"] for x in cat["items"] if x["name"] == "Karahi"][0]["price_cents"] == 1500
+        # exportar -> el mismo formato se puede volver a importar
+        ex = c.get(U + "/export.csv", headers=w); assert ex.status_code == 200 and b"Karahi" in ex.content and b"/img/" in ex.content and b"Spice (required)" in ex.content
+        assert c.post(U + "/import", content=ex.content, headers=w).json()["errors"] == []
+        # seguridad: ficheros raros, sin cabecera, enlaces internos
+        assert c.post(U + "/import", content=b"hello\nworld", headers=w).status_code == 422
+        assert c.post(U + "/import", content=b"PK\x03\x04broken", headers=w).status_code == 422
+        assert c.post(U + "/import", content=b"", headers=w).status_code == 422
+        for bad in ("http://127.0.0.1/x.png", "http://localhost/x.png", "http://169.254.169.254/latest", "http://10.0.0.1/a.png", "file:///etc/passwd", "http://example.com:8080/x.png"):
+            try: MI.fetch_image(bad); assert False, bad
+            except ValueError: pass
+        r3 = c.post(U + "/import", content=b"category,name,price,image\nX,Probe,1,http://127.0.0.1:8000/x.png\n", headers=w).json()
+        assert r3["created"] == 1 and r3["images"] == 0 and "picture skipped" in r3["warnings"][0]["error"]
+        assert MI._price("1,250.00") == 125000 and MI._price("$12,5") == 1250 and MI._price("1.250,00") == 125000
+        # una celda que empieza por = al exportar se neutraliza
+        c.post(U + "/import", content=b"category,name,price\nX,=SUM(A1),1\n", headers=w)
+        assert b"'=SUM(A1)" in c.get(U + "/export.csv", headers=w).content

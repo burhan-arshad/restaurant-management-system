@@ -15,7 +15,7 @@ from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select, func
 from .db import engine, get_db
-from . import fiscal, twofa, billing, storage, console, mailer, backup as bk
+from . import fiscal, twofa, billing, storage, console, mailer, langs, translate, backup as bk
 from .security import SECRET, HITS, hp, vp, fake_vp, weak_password, temp_password, pw_mark, make_token, limit, check_lock, failed, csv_safe, Guard
 from .console import plan_dict, use_recovery
 from .models import Restaurant, User, Category, Item, Order, OrderLine, OptionGroup, Option, DiningTable, BusinessDay, Expense, TableAlert, Invoice, Plan, SubPayment, WeeklyMenuItem, PaymentProof, Review, Reservation, Org, now
@@ -28,9 +28,12 @@ def page(request: Request, name: str, slug: str = ""):
     f = ROOT / "static" / name; m = f.stat().st_mtime
     if _PAGES.get(name, (0,))[0] != m: _PAGES[name] = (m, f.read_text(encoding="utf-8"))
     html = re.sub(r"<script(?=[\s>])", '<script nonce="' + request.scope.get("csp_nonce", "") + '"', _PAGES[name][1])
-    if slug:  # el idioma es del restaurante: va dentro de la pagina, asi no hay parpadeo ni recarga en la primera visita
+    code = langs.pick(request)  # sin restaurante (inicio, registro, precios): idioma del navegador
+    if slug:  # el personal usa el idioma del restaurante; el cliente que mira la carta, el de su navegador si esta disponible
         with Session(engine) as db: r = db.exec(select(Restaurant).where(Restaurant.slug == slug)).first()
-        if r and r.language in console.LANGUAGES: html = html.replace("<head>", f'<head><meta name="rlang" content="{r.language}">', 1)
+        code = (langs.pick(request, r.language) if name == "index.html" else r.language) if r else "en"
+    tags = langs.lang_tags(code).replace("<script ", '<script nonce="' + request.scope.get("csp_nonce", "") + '" ')
+    html = html.replace("<head>", "<head>" + tags, 1)
     return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 def rest(slug: str, db=Depends(get_db)):
@@ -128,7 +131,7 @@ def add_group(db, r, item, name, opts, required=False, multi=False, name_en=None
     db.commit()
 
 def seed(db):
-    r = Restaurant(slug="star-kebab", name="Star Kebab", plan="demo", created_at=now()); db.add(r); db.commit(); db.refresh(r)
+    r = Restaurant(slug="star-kebab", name="Star Kebab", plan="demo", language="es", currency="EUR", timezone="Europe/Madrid", created_at=now()); db.add(r); db.commit(); db.refresh(r)
     opw, kpw = os.getenv("OWNER_PASSWORD"), os.getenv("KITCHEN_PASSWORD")
     if PROD:  # en produccion jamas una clave publica conocida (admin123 / cocina123): o la defines tu, o se genera una al azar
         opw, kpw = opw or temp_password(), kpw or temp_password()
@@ -188,7 +191,7 @@ def weekly_state(db, r):  # "hoy" segun la hora del restaurante (Europa/Madrid p
     return {"enabled": True, "today": datetime.now(tz_of(r)).weekday(), "days": weekly_days(db, r)}
 class WeeklyIn(BaseModel): enabled: bool; days: list[list[int]] = Field(min_length=7, max_length=7)
 @app.get("/api/r/{slug}/menu")
-def menu(r=Depends(rest), db=Depends(get_db)):
+def menu(lang: str = "", r=Depends(rest), db=Depends(get_db)):
     cats = db.exec(select(Category).where(Category.restaurant_id == r.id).order_by(Category.sort, Category.id)).all()
     items = db.exec(select(Item).where(Item.restaurant_id == r.id).order_by(Item.id)).all()
     gs = db.exec(select(OptionGroup).where(OptionGroup.restaurant_id == r.id).order_by(OptionGroup.sort, OptionGroup.id)).all()
@@ -197,7 +200,7 @@ def menu(r=Depends(rest), db=Depends(get_db)):
     rt = {x[0]: (round(float(x[1]), 1), x[2]) for x in db.exec(select(Review.item_id, func.avg(Review.rating), func.count(Review.id)).where(Review.restaurant_id == r.id).group_by(Review.item_id)).all()}
     info = {"name": r.name, "slug": r.slug, "extra_item_pct": r.extra_item_pct, "open": is_active(r), "features": billing.features(db, r), "currency": r.currency, "language": r.language, "logo": r.logo, "timezone": r.timezone,
             "delivery": {"on": bool(r.delivery_on), "fee_cents": r.delivery_fee_cents, "min_cents": r.delivery_min_cents}, "reservations": bool(r.reservations_on), "paper_mm": r.paper_mm}
-    return {"restaurant": info, "weekly": weekly_state(db, r), "categories": [{"id": c.id, "name": c.name, "name_en": c.name_en, "items": [{**i.model_dump(), "rating": rt.get(i.id, (0, 0))[0], "rating_n": rt.get(i.id, (0, 0))[1], "groups": grp(i)} for i in items if i.category_id == c.id]} for c in cats]}
+    return langs.localize(db, r, lang[:2].lower(), {"restaurant": info, "weekly": weekly_state(db, r), "categories": [{"id": c.id, "name": c.name, "name_en": c.name_en, "items": [{**i.model_dump(), "rating": rt.get(i.id, (0, 0))[0], "rating_n": rt.get(i.id, (0, 0))[1], "groups": grp(i)} for i in items if i.category_id == c.id]} for c in cats]})
 
 def eta_minutes(units, pct):  # el plato mas lento + un % del resto (se cocinan en paralelo)
     if not units: return 0
@@ -625,13 +628,16 @@ def receipt_pdf_route(code: str, lang: str = "es", dl: int = 0, r=Depends(rest),
 def page_receipt(request: Request, slug: str, code: str): return page(request, "receipt.html", slug)
 @app.post("/api/r/{slug}/owner/categories", status_code=201)
 def add_cat(b: CatIn, r=Depends(owner), db=Depends(get_db)):
-    c = Category(restaurant_id=r.id, **b.model_dump()); db.add(c); db.commit(); return {"id": c.id}
+    c = Category(restaurant_id=r.id, **b.model_dump()); db.add(c); db.commit(); langs.retranslate(r.id); return {"id": c.id}
 @app.patch("/api/r/{slug}/owner/categories/{cid}")
 def patch_cat(cid: int, b: CatPatch, r=Depends(owner), db=Depends(get_db)):
     c = db.get(Category, cid)
     if not c or c.restaurant_id != r.id: raise HTTPException(404)
-    for k, v in b.model_dump(exclude_unset=True).items(): setattr(c, k, v)
-    db.add(c); db.commit(); return {"ok": True}
+    ch = b.model_dump(exclude_unset=True)
+    for k, v in ch.items(): setattr(c, k, v)
+    db.add(c); db.commit()
+    if "name" in ch: langs.touch(r.id, "category", c.id, ["name"]); langs.retranslate(r.id)
+    return {"ok": True}
 def own_item(db, r, iid):
     i = db.get(Item, iid)
     if not i or i.restaurant_id != r.id: raise HTTPException(404)
@@ -640,12 +646,15 @@ def own_item(db, r, iid):
 def add_item(b: ItemIn, r=Depends(owner), db=Depends(get_db)):
     c = db.get(Category, b.category_id)
     if not c or c.restaurant_id != r.id: raise HTTPException(422, "Categoria invalida")
-    i = Item(restaurant_id=r.id, **b.model_dump()); db.add(i); db.commit(); return {"id": i.id}
+    i = Item(restaurant_id=r.id, **b.model_dump()); db.add(i); db.commit(); langs.retranslate(r.id); return {"id": i.id}
 @app.patch("/api/r/{slug}/owner/items/{iid}")
 def patch_item(iid: int, b: ItemPatch, r=Depends(owner), db=Depends(get_db)):
     i = own_item(db, r, iid)
-    for k, v in b.model_dump(exclude_unset=True).items(): setattr(i, k, v)
-    db.add(i); db.commit(); return {"ok": True}
+    ch = b.model_dump(exclude_unset=True)
+    for k, v in ch.items(): setattr(i, k, v)
+    db.add(i); db.commit()
+    if {"name", "description"} & set(ch): langs.touch(r.id, "item", i.id, [f for f in ("name", "description") if f in ch]); langs.retranslate(r.id)
+    return {"ok": True}
 @app.delete("/api/r/{slug}/owner/items/{iid}")
 def del_item(iid: int, r=Depends(owner), db=Depends(get_db)):
     i = own_item(db, r, iid)
@@ -655,7 +664,7 @@ def del_item(iid: int, r=Depends(owner), db=Depends(get_db)):
     old = i.model; db.delete(i); db.commit(); storage.delete_model(r.id, old); return {"ok": True}
 @app.post("/api/r/{slug}/owner/items/{iid}/groups", status_code=201)
 def add_grp(iid: int, b: GroupIn, r=Depends(owner), db=Depends(get_db)):
-    i = own_item(db, r, iid); add_group(db, r, i, b.name, [(o.name, o.price_cents / 100, o.name_en) for o in b.options], b.required, b.multi, b.name_en); return {"ok": True}
+    i = own_item(db, r, iid); add_group(db, r, i, b.name, [(o.name, o.price_cents / 100, o.name_en) for o in b.options], b.required, b.multi, b.name_en); langs.retranslate(r.id); return {"ok": True}
 @app.delete("/api/r/{slug}/owner/groups/{gid}")
 def del_grp(gid: int, r=Depends(owner), db=Depends(get_db)):
     g = db.get(OptionGroup, gid)
@@ -910,4 +919,7 @@ console.send_mail = lambda *a: send_mail(*a)
 app.include_router(console.router)
 from . import extras  # noqa: E402  (usa las dependencias definidas arriba)
 app.include_router(extras.router)
+app.include_router(langs.router)
+from . import menuimport
+app.include_router(menuimport.router)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")

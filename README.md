@@ -143,3 +143,17 @@ Hardening done: strict CSP (per-request nonce, no inline scripts or handlers); s
 Known and accepted: `style-src` still allows inline styles; tokens live in `localStorage` (no server-side revocation except password change); single-process rate limits (one instance); no third-party audit yet (use the brief).
 
 Production checklist: `ENV=production`, `SECRET_KEY` (32+ chars), `PUBLIC_URL`, `TRUST_PROXY=<hops>`, do not set `SEED_DEMO` (or set `OWNER_PASSWORD`/`KITCHEN_PASSWORD`), 2-step verification for the software admin, HTTPS only, `pip install -r requirements.lock` for reproducible builds.
+
+## v1.5 - more languages + automatic translation
+
+* **Dishes are written once.** The owner types the name/description in the restaurant's own language (Settings). The menu is translated automatically for every customer language, in the background, saved in the database (`translation` table) and re-translated only when the text is edited. Customers see the menu in their browser language when it is available, otherwise in the restaurant's language. The old "name in English" / "description in English" boxes are gone (old data keeps working: the previous English text is still used for `lang=en`).
+* **Many languages.** English and Spanish are built in. The platform admin (System tab -> Languages) generates any of 15 more (French, German, Italian, Portuguese, Dutch, Turkish, Russian, Arabic, Urdu, Hindi, Bengali, Indonesian, Chinese, Japanese, Korean) with one click: the interface texts are translated once and stored in the database (`uitext`), so they work without the provider afterwards. Arabic and Urdu switch the page to right-to-left. Only ready languages appear in signup/Settings.
+* **Provider**: set `GEMINI_API_KEY` (free, from aistudio.google.com/apikey) or `ANTHROPIC_API_KEY` (or `DEEPL_API_KEY`, `GOOGLE_TRANSLATE_API_KEY`, `LIBRETRANSLATE_URL`). Without one, nothing breaks: original text is shown and Generate is disabled with an explanation.
+* Not covered: PDF receipts / day-report PDFs are only Spanish or English (PDF font limits); the invoice module stays Spain-specific.
+* Machine translation is good, not perfect: owners can re-word the original and it is translated again.
+
+### v1.5.1 - Gemini key pool (platform admin -> System -> Automatic translation)
+Add several Gemini keys (stored encrypted), pick the model + a backup model, set a daily limit per key. Requests go to the least-used key; a key that hits 429 pauses by itself (70 s, or until Google's daily reset) and the next takes over; a bad key (400/401/403) pauses 6 h. Owners do nothing. New dependency: `cryptography`. Changing `SECRET_KEY` makes stored keys unreadable (add them again).
+
+### v1.5.2 - CSV / ZIP menu import + mobile fixes
+Admin -> Menu tab -> "Import menu from a file": download the template (or your current menu), fill it in Excel/Google Sheets, upload the .csv. Columns: `category, name, description, price, prep_minutes, available, allergens, size_cm, image, options`. `image` = direct link (http/https; public addresses only) or a file name inside a .zip that also contains menu.csv. `options` = `Group (required, multi): Option:price; Option:price | Next group: ...`. Existing dishes (same category + name) are updated. A check step shows errors before anything is saved; rows with errors are skipped, bad pictures only produce a warning. Limits: 500 dishes, CSV 2 MB, upload 15 MB, pictures 1 MB each. Mobile: rows/tables no longer overflow the screen (audited at 390 px on every admin tab).

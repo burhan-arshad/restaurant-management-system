@@ -1,6 +1,6 @@
 /* Service worker: la carta, el panel y las pantallas de cocina y sala siguen abriendo sin conexion.
    Las peticiones POST/PATCH nunca pasan por aqui: las guarda la propia pagina y las reenvia al volver internet. */
-const V = "starops-v3", API_OK = /^\/api\/r\/[^/]+\/(menu|tables|staff\/orders|staff\/alerts|owner\/orders|owner\/report|owner\/tables|owner\/staff|owner\/reservations|owner\/profile|track\/[^/]+|reservations\/[^/]+)$/;
+const V = "starops-v4", API_OK = /^\/api\/r\/[^/]+\/(menu|tables|staff\/orders|staff\/alerts|owner\/orders|owner\/report|owner\/tables|owner\/staff|owner\/reservations|owner\/profile|track\/[^/]+|reservations\/[^/]+)$/;
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", e => e.waitUntil((async () => { for (const k of await caches.keys()) if (k !== V) await caches.delete(k); await self.clients.claim() })()));
 self.addEventListener("message", e => { if (e.data === "clear") e.waitUntil(caches.delete(V)) });
@@ -26,6 +26,7 @@ self.addEventListener("fetch", e => {
   const p = u.pathname;
   if (p.startsWith("/static/") && !p.endsWith("/sw.js")) return e.respondWith(staleWhileRevalidate(r));
   if (p.startsWith("/api/")) { if (API_OK.test(p)) e.respondWith(networkFirst(r, 4000)); return }
+  if (p.startsWith("/i18n/")) return e.respondWith(networkFirst(r, 3000));
   if (/^\/r\/[^/]+\/(img|models)\//.test(p)) return e.respondWith(staleWhileRevalidate(r));
   if (r.mode === "navigate" && /^\/(r\/[^/]+(\/(admin|kitchen|waiter|t\/\d+|ticket))?)?$/.test(p) && p !== "/") e.respondWith(networkFirst(r, 4000));
 });

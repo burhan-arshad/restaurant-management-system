@@ -34,9 +34,9 @@ def ensure_admin(db):
 def email_taken(db, email):
     return bool(db.exec(select(User).where(func.lower(User.username) == email)).first()
                 or db.exec(select(PlatformAccount).where(PlatformAccount.email == email)).first())
-LANGUAGES = ("en", "es")  # to add a language: a new block in static/common.js (I18N) and static/menu-extra.js (TXX) + its code here
 def new_restaurant(db, name, email, password_hash, tables, agent_id=None, contact="", phone="", city="", currency="USD", timezone="UTC", language="en"):
-    if language not in LANGUAGES: raise HTTPException(422, "language")
+    from . import langs
+    if language not in langs.ready_codes(): raise HTTPException(422, "language")
     """Crea un restaurante SIEMPRE pendiente de aprobacion."""
     email = email.strip().lower()
     if email_taken(db, email): raise HTTPException(409, "Este email ya tiene una cuenta")

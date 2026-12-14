@@ -41,6 +41,12 @@
                 <div id="dy"></div>
             </section>
             <section data-tab="menu" hidden>
+                <div class="card imp" id="imp" style="margin-bottom:18px">
+                    <h3 data-i="impH"></h3>
+                    <p class="mut" style="font-size:.85rem" data-i="impHelp"></p>
+                    <div class="row"><button class="btn ghost sm" id="impT" data-i="impTpl"></button><button class="btn ghost sm" id="impX" data-i="impExp"></button><label class="btn sm"><span data-i="impPick"></span><input type="file" id="impF" accept=".csv,.zip,text/csv,application/zip" hidden></label></div>
+                    <div id="impR"></div>
+                </div>
                 <form class="card" id="sg" style="display:grid;gap:8px;margin-bottom:18px">
                     <h3 data-i="setH"></h3>
                     <p class="mut" style="font-size:.82rem" data-i="setHelp"></p>
@@ -54,9 +60,7 @@
                 <div id="list"></div>
                 <h2 style="margin:26px 0 10px" data-i="addDishH"></h2>
                 <form class="card" id="nf" style="display:grid;gap:10px"><select name="c" required></select><input
-                        name="n" data-p="phName" maxlength="80" required><input name="ne" data-p="phNameEn"
-                        maxlength="80"><input name="d" data-p="phDesc" maxlength="300"><input name="de"
-                        data-p="phDescEn" maxlength="300">
+                        name="n" data-p="phName" maxlength="80" required><input name="d" data-p="phDesc" maxlength="300">
                     <div class="row"><input name="p" type="number" step="0.01" min="0" data-p="phPrice" required><input
                             name="m" data-p="phModel" pattern="[a-z0-9_\-]*"><input name="s" type="number" min="1"
                             data-p="phCm"><input name="pm" type="number" min="1" max="120" data-p="phPrep"></div><button
@@ -64,14 +68,13 @@
                 </form>
                 <h2 style="margin:26px 0 10px" data-i="optH"></h2>
                 <form class="card" id="gf" style="display:grid;gap:10px"><select name="i" required></select><input
-                        name="n" data-p="phGroup" maxlength="40" required><input name="ne" data-p="phGroupEn"
-                        maxlength="40"><textarea name="o" rows="4" data-p="phOpts" required></textarea>
+                        name="n" data-p="phGroup" maxlength="40" required><textarea name="o" rows="4" data-p="phOpts" required></textarea>
                     <div class="row"><label class="tg"><input type="checkbox" name="r"> <span
                                 data-i="reqL"></span></label><label class="tg"><input type="checkbox" name="m"> <span
                                 data-i="multiL"></span></label></div><button class="btn" data-i="saveOpts"></button>
                 </form>
                 <form class="card" id="cf" style="display:grid;gap:10px;margin-top:12px"><input name="n" data-p="newCat"
-                        maxlength="60" required><input name="ne" data-p="phCatEn" maxlength="60"><button
+                        maxlength="60" required><button
                         class="btn">+</button></form>
             </section>
             <section data-tab="tab" hidden id="qrs">
@@ -205,9 +208,23 @@
         }
         $("#tf").onsubmit = async e => { e.preventDefault(); try { drawTables(await api("/owner/tables", { method: "PUT", body: { count: +e.target.n.value } }, 1)) } catch (x) { alert(tr("tableErr")) } };
         $("#pq").onclick = () => { document.body.classList.add("pq"); print() }; window.onafterprint = () => document.body.classList.remove("pq");
+        /* importar / exportar la carta (CSV, o ZIP con fotos) */
+        async function dl(path, name) { const r = await fetch(API + path, { headers: { Authorization: "Bearer " + (localStorage.getItem("tok-" + SLUG) || "") } }); if (!r.ok) return alert(tr("impErr")); const u = URL.createObjectURL(await r.blob()), a = document.createElement("a"); a.href = u; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(u), 4000) }
+        $("#impT").onclick = () => dl("/owner/menu/template.csv", "menu-template.csv"); $("#impX").onclick = () => dl("/owner/menu/export.csv", "menu.csv");
+        const impErr = l => l.length ? `<div style="max-height:180px;overflow:auto;margin-top:6px">${l.map(e => `<div class="mut" style="font-size:.8rem">• ${tr("impRow")} ${e.row}${e.name ? " (" + esc(e.name) + ")" : ""}: ${esc(e.error)}</div>`).join("")}</div>` : "";
+        $("#impF").onchange = async e => {
+            const f = e.target.files[0]; e.target.value = ""; if (!f) return; if (f.size > 15 * 1024 * 1024) return alert(tr("impBig"));
+            const box = $("#impR"); box.innerHTML = `<p class="mut">${tr("impCheck")}</p>`;
+            const post = pv => fetch(API + "/owner/menu/import" + (pv ? "?preview=1" : ""), { method: "POST", body: f, headers: { Authorization: "Bearer " + (localStorage.getItem("tok-" + SLUG) || "") } }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(typeof j.detail == "string" ? j.detail : tr("impErr")); return j });
+            try {
+                const pv = await post(1);
+                box.innerHTML = `<p><b>${pv.created}</b> ${tr("impNew")} · <b>${pv.updated}</b> ${tr("impUpd")}${pv.errors.length ? ` · <b class="err">${pv.errors.length}</b> ${tr("impBad")}` : ""}</p>${impErr(pv.errors)}${pv.created + pv.updated ? `<button class="btn" id="impGo">${tr("impGo")}</button>` : ""}`;
+                const go = $("#impGo"); if (go) go.onclick = async () => { go.disabled = true; go.textContent = "…"; try { const r = await post(0); box.innerHTML = `<p class="ok">✓ <b>${r.created}</b> ${tr("impNew")} · <b>${r.updated}</b> ${tr("impUpd")} · <b>${r.images}</b> ${tr("impImg")}</p>${impErr(r.warnings)}${impErr(r.errors)}`; loadMenu() } catch (x) { box.innerHTML = `<p class="err">${esc(x.message)}</p>` } }
+            } catch (x) { box.innerHTML = `<p class="err">${esc(x.message)}</p>` }
+        };
         async function loadMenu() {
             const m = await api("/menu"); RN = m.restaurant.name; $("#sg").p.value = m.restaurant.extra_item_pct; $("#rn").textContent = RN; ITEMS = {}; m.categories.forEach(c => c.items.forEach(i => ITEMS[i.id] = i)); ST.i = Object.keys(ITEMS).length; ob();
-            $("#list").innerHTML = m.categories.map(c => `<p class="mut" style="margin:14px 0 2px;font-weight:800;text-transform:uppercase;font-size:.75rem;letter-spacing:.1em">${esc(c.name)}${c.name_en ? " / " + esc(c.name_en) : ""} <button class="btn ghost sm" data-cen="${c.id}" data-v="${esc(c.name_en || "")}">EN</button></p>` + c.items.map(i => `<div class="li"><span style="flex:1;${i.available ? "" : "opacity:.45"}">${esc(lname(i, "name"))}</span><button class="btn ghost sm" data-pr="${i.id}">${eur(i.price_cents)}</button><button class="btn ghost sm" data-prep="${i.id}">${i.prep_minutes} min</button><button class="btn sm ${i.available ? "" : "tom"}" data-av="${i.id}" data-v="${i.available}">${i.available ? tr("act") : tr("soldout")}</button><button class="btn ghost sm" data-en="${i.id}">EN</button>${i.image ? `<img src="/r/${SLUG}/img/${i.image}" alt="" style="width:34px;height:34px;object-fit:cover;border-radius:8px">` : ""}<label class="btn ghost sm">${tr("imgUp")}<input type="file" accept="image/png,image/jpeg,image/webp" hidden data-img="${i.id}"></label>${i.image ? `<button class="btn ghost sm" data-imgx="${i.id}">${tr("imgDel")}</button>` : ""}<label class="btn ghost sm">${tr("glbUp")}<input type="file" accept=".glb" hidden data-glb="${i.id}"></label>${i.model ? `<button class="btn ghost sm" data-glbx="${i.id}">${tr("glbDel")}</button>` : ""}<button class="btn ghost sm" data-del="${i.id}">✕</button></div>`).join("")).join("");
+            $("#list").innerHTML = m.categories.map(c => `<p class="mut" style="margin:14px 0 2px;font-weight:800;text-transform:uppercase;font-size:.75rem;letter-spacing:.1em">${esc(c.name)}<button class="btn ghost sm" data-cen="${c.id}" data-v="${esc(c.name)}">✎</button></p>` + c.items.map(i => `<div class="li"><span style="flex:1;${i.available ? "" : "opacity:.45"}">${esc(lname(i, "name"))}</span><button class="btn ghost sm" data-pr="${i.id}">${eur(i.price_cents)}</button><button class="btn ghost sm" data-prep="${i.id}">${i.prep_minutes} min</button><button class="btn sm ${i.available ? "" : "tom"}" data-av="${i.id}" data-v="${i.available}">${i.available ? tr("act") : tr("soldout")}</button><button class="btn ghost sm" data-en="${i.id}">✎</button>${i.image ? `<img src="/r/${SLUG}/img/${i.image}" alt="" style="width:34px;height:34px;object-fit:cover;border-radius:8px">` : ""}<label class="btn ghost sm">${tr("imgUp")}<input type="file" accept="image/png,image/jpeg,image/webp" hidden data-img="${i.id}"></label>${i.image ? `<button class="btn ghost sm" data-imgx="${i.id}">${tr("imgDel")}</button>` : ""}<label class="btn ghost sm">${tr("glbUp")}<input type="file" accept=".glb" hidden data-glb="${i.id}"></label>${i.model ? `<button class="btn ghost sm" data-glbx="${i.id}">${tr("glbDel")}</button>` : ""}<button class="btn ghost sm" data-del="${i.id}">✕</button></div>`).join("")).join("");
             $("#nf").c.innerHTML = m.categories.map(c => `<option value="${c.id}">${esc(lname(c, "name"))}</option>`).join(""); $("#gf").i.innerHTML = Object.values(ITEMS).map(i => `<option value="${i.id}">${esc(lname(i, "name"))}</option>`).join(""); loadWeekly().catch(() => { })
         }
         const rawPost = (path, file, method = "POST") => fetch(API + path, { method, headers: { Authorization: "Bearer " + localStorage.getItem("tok-" + SLUG), "Content-Type": "application/octet-stream" }, body: file }).then(r => { if (!r.ok) throw r; return r.json() });
@@ -222,17 +239,17 @@
                 if (b.dataset.av) await api("/owner/items/" + b.dataset.av, { method: "PATCH", body: { available: b.dataset.v != "true" } }, 1);
                 else if (b.dataset.pr) { const v = prompt(tr("newPrice")); if (v === null) return; await api("/owner/items/" + b.dataset.pr, { method: "PATCH", body: { price_cents: Math.round(parseFloat(v.replace(",", ".")) * 100) } }, 1) }
                 else if (b.dataset.prep) { const v = prompt(tr("prepAsk"), ITEMS[b.dataset.prep].prep_minutes); if (v === null) return; await api("/owner/items/" + b.dataset.prep, { method: "PATCH", body: { prep_minutes: Math.max(1, Math.min(120, parseInt(v) || 8)) } }, 1) }
-                else if (b.dataset.en) { const i = ITEMS[b.dataset.en], n = prompt(tr("enName"), i.name_en || ""); if (n === null) return; const d = prompt(tr("enDesc"), i.description_en || ""); if (d === null) return; await api("/owner/items/" + i.id, { method: "PATCH", body: { name_en: n || null, description_en: d || null } }, 1) }
-                else if (b.dataset.cen) { const n = prompt(tr("enName"), b.dataset.v); if (n === null) return; await api("/owner/categories/" + b.dataset.cen, { method: "PATCH", body: { name_en: n || null } }, 1) }
+                else if (b.dataset.en) { const i = ITEMS[b.dataset.en], n = prompt(tr("edName"), i.name); if (n === null) return; const d = prompt(tr("edDesc"), i.description || ""); if (d === null) return; if (!n.trim()) return; await api("/owner/items/" + i.id, { method: "PATCH", body: { name: n.trim(), description: d } }, 1) }
+                else if (b.dataset.cen) { const n = prompt(tr("edName"), b.dataset.v); if (n === null || !n.trim()) return; await api("/owner/categories/" + b.dataset.cen, { method: "PATCH", body: { name: n.trim() } }, 1) }
                 else if (b.dataset.del) { if (!confirm(tr("delQ"))) return; await api("/owner/items/" + b.dataset.del, { method: "DELETE" }, 1) } else return; loadMenu()
             } catch (x) { alert(tr("err")) }
         };
         $("#sg").onsubmit = async e => { e.preventDefault(); try { await api("/owner/settings", { method: "PATCH", body: { extra_item_pct: +e.target.p.value } }, 1); alert(tr("saved")) } catch (x) { alert(tr("chk")) } };
-        $("#nf").onsubmit = async e => { e.preventDefault(); const f = e.target; try { await api("/owner/items", { method: "POST", body: { category_id: +f.c.value, name: f.n.value, name_en: f.ne.value || null, description: f.d.value, description_en: f.de.value || null, price_cents: Math.round(f.p.value * 100), prep_minutes: f.pm.value ? +f.pm.value : 8, model: f.m.value || null, size_cm: f.s.value ? +f.s.value : null } }, 1); f.reset(); loadMenu() } catch (x) { alert(tr("chk")) } };
-        $("#gf").onsubmit = async e => { e.preventDefault(); const f = e.target; const options = f.o.value.split("\n").map(x => x.trim()).filter(Boolean).map(x => { const [a, b, c] = x.split(":"); return { name: a.trim(), price_cents: Math.round(parseFloat((b || "0").replace(",", ".")) * 100) || 0, name_en: (c || "").trim() || null } }); try { await api(`/owner/items/${f.i.value}/groups`, { method: "POST", body: { name: f.n.value, name_en: f.ne.value || null, required: f.r.checked, multi: f.m.checked, options } }, 1); f.reset(); alert(tr("saved")) } catch (x) { alert(tr("chk")) } };
-        $("#cf").onsubmit = async e => { e.preventDefault(); try { await api("/owner/categories", { method: "POST", body: { name: e.target.n.value, name_en: e.target.ne.value || null, sort: 99 } }, 1); e.target.reset(); loadMenu() } catch (x) { alert(tr("err")) } };
+        $("#nf").onsubmit = async e => { e.preventDefault(); const f = e.target; try { await api("/owner/items", { method: "POST", body: { category_id: +f.c.value, name: f.n.value, description: f.d.value, price_cents: Math.round(f.p.value * 100), prep_minutes: f.pm.value ? +f.pm.value : 8, model: f.m.value || null, size_cm: f.s.value ? +f.s.value : null } }, 1); f.reset(); loadMenu() } catch (x) { alert(tr("chk")) } };
+        $("#gf").onsubmit = async e => { e.preventDefault(); const f = e.target; const options = f.o.value.split("\n").map(x => x.trim()).filter(Boolean).map(x => { const [a, b] = x.split(":"); return { name: a.trim(), price_cents: Math.round(parseFloat((b || "0").replace(",", ".")) * 100) || 0 } }); try { await api(`/owner/items/${f.i.value}/groups`, { method: "POST", body: { name: f.n.value, required: f.r.checked, multi: f.m.checked, options } }, 1); f.reset(); alert(tr("saved")) } catch (x) { alert(tr("chk")) } };
+        $("#cf").onsubmit = async e => { e.preventDefault(); try { await api("/owner/categories", { method: "POST", body: { name: e.target.n.value, sort: 99 } }, 1); e.target.reset(); loadMenu() } catch (x) { alert(tr("err")) } };
 
-        const when = d => new Date(d + "Z").toLocaleString(LG == "en" ? "en-GB" : "es-ES", { dateStyle: "short", timeStyle: "short" });
+        const when = d => new Date(d + "Z").toLocaleString(LOCD(), { dateStyle: "short", timeStyle: "short" });
         function dayBtns(code, j) {
             const u = `/r/${SLUG}/day/${code}`, net = (j.collected_cents || 0) - (j.expenses_cents || 0), txt = tr("waMsgDay").replace("{d}", (j.closed_at || "").slice(0, 10)).replace("{r}", RN).replace("{c}", eur(j.collected_cents || 0)).replace("{e}", eur(j.expenses_cents || 0)).replace("{n}", eur(net));
             return `<div class="acts"><a class="btn ghost sm" target="_blank" rel="noopener" href="${u}?print=1&lang=${LG}">${tr("bPrint")}</a><a class="btn ghost sm" href="${u}.pdf?lang=${LG}&dl=1">${tr("pdfB")}</a><a class="btn ghost sm" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(txt + "\n" + location.origin + u + "?lang=" + LG)}">${tr("waB")}</a><button class="btn ghost sm" data-mail="${j.id}" data-txt="${esc(txt)}" data-u="${u}">${tr("dEmail")}</button></div>`
@@ -267,7 +284,7 @@
             const b = []; if (ROLEV == "owner") {
                 if (FISC && !FISC.ready) b.push(["var(--sun)", tr("fiscalWarn")]); if (SUB) {
                     const e = SUB.effective, d = SUB.days_left;
-                    if (e == "past_due") b.push(["var(--sun)", tr("subPastDue")]); else if (["expired", "suspended", "cancelled"].includes(e) || !SUB.active) b.push(["var(--tom)", tr("subExpired")]); else if (e == "trial") b.push(["var(--pist)", tr("subTrial").replace("{d}", SUB.valid_until ? new Date(SUB.valid_until + "Z").toLocaleDateString(LG == "en" ? "en-GB" : "es-ES") : "")]); else if (d != null && d <= 7) b.push(["var(--sun)", tr("subEnds").replace("{n}", Math.max(d, 0))]);
+                    if (e == "past_due") b.push(["var(--sun)", tr("subPastDue")]); else if (["expired", "suspended", "cancelled"].includes(e) || !SUB.active) b.push(["var(--tom)", tr("subExpired")]); else if (e == "trial") b.push(["var(--pist)", tr("subTrial").replace("{d}", SUB.valid_until ? new Date(SUB.valid_until + "Z").toLocaleDateString(LOCD()) : "")]); else if (d != null && d <= 7) b.push(["var(--sun)", tr("subEnds").replace("{n}", Math.max(d, 0))]);
                     if (SUB.cancel_at_period_end) b.push(["var(--sun)", tr("subCancelNote")])
                 }
             }
@@ -283,13 +300,13 @@
         async function loadSettings() { FISC = await api("/owner/fiscal", {}, 1); const f = $("#ff"); f.n.value = FISC.legal_name; f.i.value = FISC.nif; f.a.value = FISC.address; f.v.value = FISC.vat_pct; ME = await api("/me", {}, 1); SUB = await api("/owner/subscription", {}, 1); banners(); draw2fa(); drawBk(); drawSub(); drawPw(); drawReceipts().catch(() => { }) }
         $("#ff").onsubmit = async e => { e.preventDefault(); const f = e.target; try { await api("/owner/fiscal", { method: "PUT", body: { legal_name: f.n.value, nif: f.i.value, address: f.a.value, vat_pct: +f.v.value } }, 1); alert(tr("fiSaved")); loadSettings() } catch (x) { alert(tr("fiBad")) } };
         function drawSub() {
-            const S = SUB, pm = c => money(c, S.currency), fd = S.valid_until ? new Date(S.valid_until + "Z").toLocaleDateString(LG == "en" ? "en-GB" : "es-ES") : "∞", fl = f => Object.entries(f).map(([k, v]) => `<span class="pill ${v ? "p-paid" : "st-cancelled"}" style="margin:2px">${v ? "✓" : "✗"} ${tr("feat_" + k)}</span>`).join("");
+            const S = SUB, pm = c => money(c, S.currency), fd = S.valid_until ? new Date(S.valid_until + "Z").toLocaleDateString(LOCD()) : "∞", fl = f => Object.entries(f).map(([k, v]) => `<span class="pill ${v ? "p-paid" : "st-cancelled"}" style="margin:2px">${v ? "✓" : "✗"} ${tr("feat_" + k)}</span>`).join("");
             const bar = (u, m) => `<div style="background:var(--line);border-radius:99px;height:8px;margin:4px 0 10px"><i style="display:block;height:100%;border-radius:99px;background:${u >= m ? "var(--tom)" : "var(--pist)"};width:${m ? Math.min(100, u / m * 100) : 0}%"></i></div>`;
             $("#sbc").innerHTML = `<h3 style="margin-bottom:8px">${tr("subH")}</h3><div class="li"><span>${tr("subCur")}</span><b>${esc(S.plan_name)} <span class="pill ${S.active ? "p-paid" : "p-unpaid"}">${esc(S.effective)}</span></b></div><div class="li"><span>${tr("subTo")}</span><b>${fd}${S.days_left != null ? " · " + tr("subDays").replace("{n}", S.days_left) : ""}</b></div>${S.discount_pct ? `<div class="li"><span>${tr("subDisc")}</span><b>${S.discount_pct}%</b></div>` : ""}
  <p class="mut" style="margin-top:10px">${tr("subUsage")}</p><div class="sm2">${tr("subTablesU")}: ${S.tables_used}/${S.max_tables}</div>${bar(S.tables_used, S.max_tables)}<div class="sm2">${tr("subTeamU")}: ${S.staff_count}/${S.max_staff}</div>${bar(S.staff_count, S.max_staff)}<div style="margin-bottom:10px">${fl(S.features)}</div>
  <div class="acts">${S.can_portal ? `<button class="btn ghost sm" id="sbp">${tr("subPortal")}</button>` : ""}${S.cancel_at_period_end ? `<button class="btn sm" id="sbr">${tr("subResume")}</button>` : (S.plan != "trial" && S.status == "active" ? `<button class="btn ghost sm" id="sbc2">${tr("subCancel")}</button>` : "")}</div>
  <h3 style="margin:18px 0 8px">${tr("subRenew")}</h3><div id="sbm"></div>${S.plans.map(p => `<div class="card" style="margin-bottom:10px;${p.code == S.plan ? "border-color:var(--pist)" : ""}"><div class="row" style="justify-content:space-between"><b>${esc(p.name)}</b>${p.code == S.plan ? `<span class="pill p-paid">${tr("subCurrent")}</span>` : ""}</div><p class="mut" style="font-size:.85rem">${esc(p.description)}</p><p class="sm2" style="margin:6px 0">${tr("subTablesU")} ${p.max_tables} · ${tr("subTeamU")} ${p.max_staff}</p><div style="margin-bottom:8px">${fl(p.features)}</div><div class="row"><button class="btn sm" data-co="${p.code}" data-cy="month">${tr("subMonthly")} · ${pm(p.price_month_cents)}</button>${p.price_year_cents ? `<button class="btn ghost sm" data-co="${p.code}" data-cy="year">${tr("subYearly")} · ${pm(p.price_year_cents)}</button>` : ""}</div></div>`).join("")}
- <h3 style="margin:18px 0 8px">${tr("subHist")}</h3>${S.payments.map(x => `<div class="li"><span>${new Date(x.at + "Z").toLocaleDateString(LG == "en" ? "en-GB" : "es-ES")} · ${esc(x.plan)} · ${esc(x.method)}</span><b>${pm(x.amount_cents)}</b></div>`).join("") || `<div class="mut">${tr("subNoPay")}</div>`}`
+ <h3 style="margin:18px 0 8px">${tr("subHist")}</h3>${S.payments.map(x => `<div class="li"><span>${new Date(x.at + "Z").toLocaleDateString(LOCD())} · ${esc(x.plan)} · ${esc(x.method)}</span><b>${pm(x.amount_cents)}</b></div>`).join("") || `<div class="mut">${tr("subNoPay")}</div>`}`
         }
         $("#sbc").addEventListener("click", async e => {
             const b = e.target.closest("button"); if (!b) return; try {

@@ -152,3 +152,16 @@ class WeeklyMenuItem(SQLModel, table=True):
     restaurant_id: int = Field(foreign_key="restaurant.id", index=True)
     weekday: int  # 0 = lunes ... 6 = domingo
     item_id: int = Field(foreign_key="item.id"); sort: int = 0
+
+class Translation(SQLModel, table=True):  # texto de la carta traducido automaticamente (el original sigue en item/category/...)
+    __table_args__ = (UniqueConstraint("restaurant_id", "kind", "ref_id", "field", "lang"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    restaurant_id: int = Field(index=True); kind: str; ref_id: int; field: str; lang: str; text: str = ""
+class UiText(SQLModel, table=True):  # idioma de la interfaz generado por el admin: lang -> JSON {"I18N":{..},"TX":{..},"H":{..}}
+    lang: str = Field(primary_key=True); data: str = "{}"; created_at: NaiveDatetime = Field(default_factory=now)
+class AiKey(SQLModel, table=True):  # claves de Gemini (varias, con limites propios); las pone el admin, el dueno no hace nada
+    id: Optional[int] = Field(default=None, primary_key=True)
+    label: str = ""; secret: str = ""; enabled: int = 1; daily_limit: int = 0   # 0 = sin limite propio
+    day: str = ""; used_today: int = 0; total_used: int = 0; errors: int = 0
+    cooldown_until: NaiveDatetime = Field(default_factory=now); last_error: str = ""; last_used: Optional[NaiveDatetime] = None
+    created_at: NaiveDatetime = Field(default_factory=now)

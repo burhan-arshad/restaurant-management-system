@@ -167,6 +167,7 @@
                 q: [["Can several restaurants use StarOps?", "Yes. Each owner has their own, with separate menu, tables, team, orders and accounts."], ["Can a team member get into another restaurant?", "No. The account belongs to the restaurant that created it. If the owner deletes it or changes its password, any open session stops working."], ["Do guests need an app or an account?", "No. They scan the QR, type their name and order."], ["Can guests pay online?", "Not yet. They pay at the restaurant, in cash or by card."]]
             }
         };
+        Object.assign(H, (window.XT || {}).H || {});
         const T = H[LG];
         ap(); langBox();
         document.querySelectorAll("[data-h]").forEach(e => e.innerHTML = T[e.dataset.h]); // textos fijos de esta pagina
@@ -184,7 +185,7 @@
 
         // ---- acceso unico ----
         let AT = new URLSearchParams(location.search).get("r") || "";
-        if (AT) { $("#at").hidden = false; $("#atn").textContent = T.at + AT; $("[data-h=idHint]").textContent = LG == "en" ? "Your username or email." : "Tu usuario o email." }
+        if (AT) { $("#at").hidden = false; $("#atn").textContent = T.at + AT; $("[data-h=idHint]").textContent = tr("hIdHint") }
         $("#atx").onclick = () => { AT = ""; $("#at").hidden = true; $("[data-h=idHint]").textContent = T.idHint };
         try { // sesion abierta en este navegador: boton para volver, sin redirigir solo
             const s = JSON.parse(localStorage.getItem("last")), tk = localStorage.getItem("tok-" + s.slug);
