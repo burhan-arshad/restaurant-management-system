@@ -17,21 +17,22 @@ EMAIL = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 
 # ---------------------------------------------------------------- ajustes del restaurante
 class ProfileIn(BaseModel):
-    name: str = Field(min_length=2, max_length=60); currency: str = Field(pattern="^[A-Z]{3}$"); timezone: str = Field(max_length=60)
+    name: str = Field(min_length=2, max_length=60); currency: str = Field(pattern="^[A-Z]{3}$"); timezone: str = Field(max_length=60); language: str = Field("en", pattern="^[a-z]{2}$")
     delivery_on: bool = False; delivery_fee_cents: int = Field(0, ge=0, le=10_000_000); delivery_min_cents: int = Field(0, ge=0, le=10_000_000)
     reservations_on: bool = False; paper_mm: int = 80
 def profile_dict(r):
-    return {"name": r.name, "slug": r.slug, "currency": r.currency, "timezone": r.timezone, "logo": r.logo, "delivery_on": bool(r.delivery_on), "delivery_fee_cents": r.delivery_fee_cents,
+    return {"name": r.name, "slug": r.slug, "currency": r.currency, "timezone": r.timezone, "language": r.language, "logo": r.logo, "delivery_on": bool(r.delivery_on), "delivery_fee_cents": r.delivery_fee_cents,
             "delivery_min_cents": r.delivery_min_cents, "reservations_on": bool(r.reservations_on), "paper_mm": r.paper_mm, "is_branch": bool(r.branch_of)}
 @router.get("/api/r/{slug}/owner/profile")
-def profile_get(r=Depends(owner)): return {**profile_dict(r), "currencies": console.CURRENCIES}
+def profile_get(r=Depends(owner)): return {**profile_dict(r), "currencies": console.CURRENCIES, "languages": list(console.LANGUAGES)}
 @router.put("/api/r/{slug}/owner/profile")
 def profile_put(b: ProfileIn, r=Depends(owner), db=Depends(get_db)):
     if b.currency not in console.CURRENCIES: raise HTTPException(422, "currency")
     try: ZoneInfo(b.timezone)
     except Exception: raise HTTPException(422, "timezone")
     if b.paper_mm not in (58, 80): raise HTTPException(422, "paper")
-    r.name = b.name.strip(); r.currency = b.currency; r.timezone = b.timezone; r.delivery_on = int(b.delivery_on); r.delivery_fee_cents = b.delivery_fee_cents; r.delivery_min_cents = b.delivery_min_cents
+    if b.language not in console.LANGUAGES: raise HTTPException(422, "language")
+    r.name = b.name.strip(); r.language = b.language; r.currency = b.currency; r.timezone = b.timezone; r.delivery_on = int(b.delivery_on); r.delivery_fee_cents = b.delivery_fee_cents; r.delivery_min_cents = b.delivery_min_cents
     r.reservations_on = int(b.reservations_on); r.paper_mm = b.paper_mm; db.add(r); db.commit(); return profile_dict(r)
 
 # ---------------------------------------------------------------- logo y fotos
@@ -166,7 +167,7 @@ def branch_add(b: BranchIn, request: Request, r=Depends(owner), db=Depends(get_d
     main = min(org_branches(db, r), key=lambda x: x.id)
     base = re.sub(r"[^a-z0-9]+", "-", b.name.lower()).strip("-")[:30] or "branch"; slug, n = base, 1
     while db.exec(select(Restaurant).where(Restaurant.slug == slug)).first(): n += 1; slug = f"{base}-{n}"
-    nr = Restaurant(slug=slug, name=b.name.strip(), currency=main.currency, timezone=main.timezone, logo="", org_id=main.org_id, branch_of=main.id, status="pending", plan="branch", created_at=now(), agent_id=main.agent_id,
+    nr = Restaurant(slug=slug, name=b.name.strip(), currency=main.currency, timezone=main.timezone, language=main.language, logo="", org_id=main.org_id, branch_of=main.id, status="pending", plan="branch", created_at=now(), agent_id=main.agent_id,
                     contact_name=main.contact_name, phone=main.phone, city=b.city.strip() or main.city, billing_email=main.billing_email, paper_mm=main.paper_mm, reservations_on=main.reservations_on,
                     delivery_on=main.delivery_on, delivery_fee_cents=main.delivery_fee_cents, delivery_min_cents=main.delivery_min_cents)
     billing.apply_plan(nr, bp); db.add(nr); db.commit(); db.refresh(nr)

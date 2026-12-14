@@ -75,8 +75,8 @@ def test_new_features():
         assert c.post("/api/signup", json={"restaurant_name": "Otro", "email": "A@b.es", "password": "secreto123", "currency": "EUR"}).status_code == 409
         assert c.post("/api/signup", json={"restaurant_name": "Cafe Nandu", "email": "z@b.es", "password": "secreto123", "currency": "EUR"}).json()["slug"] == "cafe-nandu-2"
         w = {"Authorization": "Bearer " + c.post(f"/api/r/{slug}/login", json={"username": "a@b.es", "password": "secreto123"}).json()["token"]}; P = f"/api/r/{slug}"
-        assert c.post(f"{P}/owner/staff", json={"username": "cocina1", "password": "abc123", "role": "kitchen"}, headers=w).status_code == 201
-        assert c.post(f"{P}/owner/staff", json={"username": "cocina1", "password": "abc123", "role": "kitchen"}, headers=w).status_code == 409
+        assert c.post(f"{P}/owner/staff", json={"username": "cocina1", "password": "Cocina-77-xy", "role": "kitchen"}, headers=w).status_code == 201
+        assert c.post(f"{P}/owner/staff", json={"username": "cocina1", "password": "Cocina-77-xy", "role": "kitchen"}, headers=w).status_code == 409
         sl = c.get(f"{P}/owner/staff", headers=w).json(); assert [u["role"] for u in sl] == ["owner", "kitchen"]
         assert c.delete(f"{P}/owner/staff/{sl[0]['id']}", headers=w).status_code == 400  # ultimo propietario
         assert c.post(f"{P}/owner/staff/{sl[1]['id']}/password", json={"password": "nueva123"}, headers=w).status_code == 200
@@ -193,7 +193,12 @@ def test_legal_2fa_roles_subscription_modify_backup(monkeypatch):
         assert c.post(f"{P}/login", json={"username": "cocina", "password": "cocina123"}).status_code == 403 and c.post(f"{P}/login", json={"username": "owner", "password": "admin123"}).status_code == 200 and c.get(f"{P}/owner/subscription", headers=w).json()["active"] is False
         assert c.patch(f"/api/platform/restaurants/{rid}", json={"status": "active", "valid_until": "2000-01-01"}, headers=H).status_code == 200 and c.get(f"{P}/menu").json()["restaurant"]["open"] is False
         assert c.patch(f"/api/platform/restaurants/{rid}", json={"valid_until": ""}, headers=H).status_code == 200 and c.get(f"{P}/menu").json()["restaurant"]["open"] is True
-        assert c.post(f"/api/platform/restaurants/{rid}/reset-owner-password", json={"password": "admin123"}, headers=H).status_code == 200
+        assert c.post(f"/api/platform/restaurants/{rid}/reset-owner-password", json={"password": "admin123"}, headers=H).status_code == 422  # clave tipica: rechazada
+        assert c.post(f"/api/platform/restaurants/{rid}/reset-owner-password", json={"password": "Kebab-Reset-2026"}, headers=H).status_code == 200
+        from app.models import User as _U
+        from sqlmodel import select
+        from app.security import hp
+        with Session(engine) as db: u_ = db.exec(select(_U).where(_U.restaurant_id == rid, _U.role == "owner")).first(); u_.password_hash = hp("admin123"); db.add(u_); db.commit()  # la demo vuelve a su clave de pruebas
         # ---- copias de seguridad y restauracion
         assert c.get(f"{P}/owner/backup", headers=w).status_code == 401; w = tok(c, "owner", "admin123")  # cambiar la contrasena cierra las sesiones abiertas
         raw = c.get(f"{P}/owner/backup", headers=w); data = js.loads(gzip.decompress(raw.content)); assert data["tables"]["restaurant"][0]["slug"] == "star-kebab" and len(data["tables"]["invoice"]) >= 3
@@ -501,3 +506,82 @@ def test_mailer_providers(monkeypatch):
     for k in ("BREVO_API_KEY", "RESEND_API_KEY", "SMTP_HOST"): monkeypatch.delenv(k, raising=False)
     assert not ml.configured(); monkeypatch.setenv("RESEND_API_KEY", "x"); assert ml.provider() == "resend"
     monkeypatch.setenv("BREVO_API_KEY", "y"); assert ml.provider() == "brevo"
+
+def test_security_hardening(monkeypatch):
+    import time, app.security as sec, app.main as mm; mm.HITS.clear()
+    with TestClient(app) as c:
+        w = tok(c, "owner", "admin123"); m = c.get(f"{S}/menu").json(); lah = next(i for k in m["categories"] for i in k["items"] if i["name"] == "Lahmacun")
+        # precios altos (PKR, JPY...): un plato de 1.500,00 y propina proporcional
+        assert c.patch(f"{S}/owner/items/{lah['id']}", json={"price_cents": 150000}, headers=w).status_code == 200
+        o = c.post(f"{S}/orders", json={"customer_name": "Ali", "channel": "takeaway", "tip_cents": 15000, "lines": [{"item_id": lah["id"], "qty": 1}]}); assert o.status_code == 201, o.text
+        assert c.post(f"{S}/orders", json={"customer_name": "Ali", "channel": "takeaway", "tip_cents": 150001, "lines": [{"item_id": lah["id"], "qty": 1}]}).status_code == 422
+        # el bloqueo por fuerza bruta no se pierde inundando la tabla de limites
+        mm.HITS.clear()
+        for _ in range(8): c.post(f"{S}/login", json={"username": "owner", "password": "mal"})
+        assert c.post(f"{S}/login", json={"username": "owner", "password": "admin123"}).status_code == 429
+        for i in range(25000): sec.HITS[("junk", i)] = [time.time()]
+        assert c.post(f"{S}/login", json={"username": "owner", "password": "admin123"}).status_code == 429  # sigue bloqueado
+        mm.HITS.clear()
+        # adivinar codigos de pedido/recibo: tras 30 fallos se corta
+        codes = [c.get(f"{S}/track/zzzzzz{i:02d}").status_code for i in range(40)]
+        assert codes[:30] == [404] * 30 and 429 in codes[30:]
+        assert c.get(f"{S}/receipt/zzzzzz99").status_code == 429; mm.HITS.clear()
+        assert c.get(f"{S}/track/{o.json()['track_code']}").status_code == 200  # un codigo real sigue funcionando tras limpiar
+        # contrasenas tipicas rechazadas al registrarse
+        assert c.post("/api/signup", json={"restaurant_name": "Debil", "email": "d@d.com", "password": "12345678", "currency": "USD", "timezone": "UTC"}).status_code == 422
+def test_mail_throttle_and_addr(monkeypatch):
+    import app.mailer as ml
+    monkeypatch.setenv("RESEND_API_KEY", "x"); monkeypatch.setenv("MAIL_FROM", "a@b.co"); sent = []
+    monkeypatch.setattr(ml, "send", lambda *a, **k: sent.append(a[0])); ml._SENT.clear()
+    import threading; real = threading.Thread
+    monkeypatch.setattr(ml.threading, "Thread", lambda target, daemon: type("T", (), {"start": staticmethod(target)})())
+    res = [ml.notify("victim@x.com", "hi\r\nBcc: z@z.com", "b") for _ in range(5)]; assert res == [True, True, True, False, False] and len(sent) == 3
+    assert ml.notify("a b@x.com", "s", "b") is False and ml.notify("x@y.com,z@y.com", "s", "b") is False
+
+def test_csp_nonce_per_request():
+    import re as _re
+    with TestClient(app) as c:
+        a, b = c.get("/r/star-kebab"), c.get("/r/star-kebab")
+        ca, cb = a.headers["content-security-policy"], b.headers["content-security-policy"]
+        sp = _re.search(r"script-src ([^;]*);", ca).group(1)
+        assert "'unsafe-inline'" not in sp.split() and "'unsafe-eval'" not in sp.split() and "script-src-attr 'none'" in ca
+        na, nb = _re.search(r"'nonce-([^']+)'", ca).group(1), _re.search(r"'nonce-([^']+)'", cb).group(1)
+        assert na != nb and f'nonce="{na}"' in a.text and f'nonce="{nb}"' in b.text and "<script>" not in a.text
+
+def test_ws_token_not_in_url_nested_json_staff_password():
+    import app.main as mm; mm.HITS.clear()
+    with TestClient(app) as c:
+        w = tok(c, "owner", "admin123"); t = w["Authorization"][7:]; m = c.get(f"{S}/menu").json(); it = next(i for k in m["categories"] for i in k["items"] if i["name"] == "Lahmacun")
+        # el token en la URL ya no vale; sin primer mensaje tampoco; con token en el primer mensaje, si
+        for path in (f"/ws/r/star-kebab/kitchen?token={t}",):
+            try:
+                with c.websocket_connect(path) as ws: ws.send_text("no-es-un-token"); ws.receive_text(); assert False, "aceptado con token en la URL"
+            except Exception: pass
+        try:
+            with c.websocket_connect("/ws/r/star-kebab/kitchen") as ws: ws.send_text("basura"); ws.receive_text(); assert False, "aceptado con token falso"
+        except Exception: pass
+        with c.websocket_connect("/ws/r/star-kebab/kitchen") as ws:
+            ws.send_text(t); assert c.post(f"{S}/orders", json={"customer_name": "WS", "channel": "takeaway", "lines": [{"item_id": it["id"], "qty": 1}]}).status_code == 201
+            assert ws.receive_text() == "1"
+        # JSON absurdamente anidado: 400 limpio, no 500
+        assert c.post(f"{S}/orders", content=b"[" * 5000 + b"]" * 5000, headers={"Content-Type": "application/json"}).status_code in (400, 422)
+        # equipo: 8+ caracteres y no una clave tipica
+        for pw in ("abc123", "12345678", "password"): assert c.post(f"{S}/owner/staff", json={"username": "otro1", "password": pw, "role": "waiter"}, headers=w).status_code == 422
+
+def test_restaurant_language():
+    import app.main as mm; mm.HITS.clear()
+    with TestClient(app) as c:
+        base = {"restaurant_name": "Lingua Uno", "email": "l1@l.com", "password": "Lengua-fuerte-1", "currency": "USD", "timezone": "UTC"}
+        assert c.post("/api/signup", json={**base, "language": "xx"}).status_code == 422           # idioma no soportado
+        assert c.post("/api/signup", json={**base, "language": "fr"}).status_code == 422
+        r = c.post("/api/signup", json={**base, "language": "es"}); assert r.status_code == 201; slug = r.json()["slug"]; approve(c, slug)
+        assert c.get(f"/api/r/{slug}/menu").json()["restaurant"]["language"] == "es"
+        r2 = c.post("/api/signup", json={**base, "restaurant_name": "Lingua Dos", "email": "l2@l.com"}); approve(c, r2.json()["slug"])
+        assert c.get(f"/api/r/{r2.json()['slug']}/menu").json()["restaurant"]["language"] == "en"  # por defecto ingles
+        w = {"Authorization": "Bearer " + c.post(f"/api/r/{slug}/login", json={"username": "l1@l.com", "password": "Lengua-fuerte-1"}).json()["token"]}
+        p = c.get(f"/api/r/{slug}/owner/profile", headers=w).json(); assert p["language"] == "es" and "en" in p["languages"]
+        put = {"name": p["name"], "currency": "USD", "timezone": "UTC", "language": "en"}
+        assert c.put(f"/api/r/{slug}/owner/profile", json={**put, "language": "zz"}, headers=w).status_code in (422,)
+        assert c.put(f"/api/r/{slug}/owner/profile", json=put, headers=w).status_code == 200 and c.get(f"/api/r/{slug}/menu").json()["restaurant"]["language"] == "en"
+        # las paginas ya no tienen selector ES/EN
+        for path in ("/", "/signup", "/pricing", f"/r/{slug}", f"/r/{slug}/kitchen", f"/r/{slug}/waiter", f"/r/{slug}/admin"): assert 'data-l="es"' not in c.get(path).text, path

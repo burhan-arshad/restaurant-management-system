@@ -12,8 +12,7 @@
 <body>
     <div class="top">
         <div class="brand"><span data-i="wBrand"></span><br><b>Live</b><small id="rn"></small></div>
-        <div style="display:grid;gap:8px;justify-items:end">
-            <div class="lang"><button data-l="es">ES</button><button data-l="en">EN</button></div><button
+        <div style="display:grid;gap:8px;justify-items:end"><button
                 class="btn ghost sm" id="out" hidden data-i="logout"></button>
         </div>
     </div>
@@ -38,9 +37,9 @@
         }
         async function load() { try { [OS, AL] = await Promise.all([api("/staff/orders", {}, 1), api("/staff/alerts", {}, 1)]); if ((seen && AL.some(a => !seen.has(a.id))) || (!seen && AL.length)) beep(); seen = new Set(AL.map(a => a.id)); draw() } catch (e) { if (e.status == 401 || e.status == 403) start() } }
         document.addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return; if (b.dataset.al) { await qapi(`/staff/alerts/${b.dataset.al}/resolve`, { method: "POST" }); AL = AL.filter(a => a.id != b.dataset.al); draw(); return; await api(`/staff/alerts/${b.dataset.al}/resolve`, { method: "POST" }, 1); load() } else if (b.dataset.id) { await api("/staff/orders/" + b.dataset.id, { method: "PATCH", body: { status: "done" } }, 1); load() } });
-        async function run() { $("#app").hidden = false; $("#out").hidden = false; try { TB = (await api("/tables")).tables; $("#rn").textContent = (await api("/menu")).restaurant.name } catch (e) { } load(); stop = live(`/ws/r/${SLUG}/kitchen?token=${localStorage.getItem("tok-" + SLUG)}`, load); setInterval(load, 10000) }
+        async function run() { $("#app").hidden = false; $("#out").hidden = false; try { TB = (await api("/tables")).tables; $("#rn").textContent = (await api("/menu")).restaurant.name } catch (e) { } load(); stop = live(`/ws/r/${SLUG}/kitchen`, load, localStorage.getItem("tok-" + SLUG)); setInterval(load, 10000) }
         function start() { stop && stop(); $("#app").hidden = true; $("#out").hidden = true; loginUI() }
-        $("#out").onclick = () => { localStorage.removeItem("tok-" + SLUG); location.reload() };
+        $("#out").onclick = () => { localStorage.removeItem("tok-" + SLUG); clearCaches(); location.reload() }; loadInfo();
         localStorage.getItem("tok-" + SLUG) ? run() : start();
     </script>
 </body>

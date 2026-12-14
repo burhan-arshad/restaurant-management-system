@@ -1,6 +1,6 @@
 """Correo saliente. Prioridad: Brevo (API HTTPS) > Resend (API HTTPS) > SMTP.
 Render y otros hostings gratuitos bloquean los puertos SMTP, por eso hay opciones por HTTPS."""
-import base64, os, smtplib, threading
+import base64, os, re, smtplib, threading, time
 from email.message import EmailMessage
 import httpx
 
@@ -35,9 +35,19 @@ def send(to, subject, body, data=None, fname="", subtype="pdf"):
         return
     if r.status_code >= 300: raise RuntimeError(f"mail_error_{r.status_code}")
 
+_SENT = {}  # destinatario -> horas de envio; evita que el registro publico sirva para inundar de correos a un tercero
+_ADDR = re.compile(r"^[^@\s,;<>\"']+@[^@\s,;<>\"']+\.[^@\s,;<>\"']+$")
+def _allowed(to, per_hour=3):
+    t = time.time(); L = [x for x in _SENT.get(to, []) if t - x < 3600]
+    if len(L) >= per_hour: _SENT[to] = L; return False
+    L.append(t); _SENT[to] = L
+    if len(_SENT) > 5000:
+        for k in [k for k, v in _SENT.items() if not v or t - v[-1] > 3600]: _SENT.pop(k, None)
+    return True
 def notify(to, subject, body):
     """Aviso sin esperar y sin romper nada si falla (hilo aparte)."""
-    if not to or "@" not in to or not configured(): return False
+    to = (to or "").strip(); subject = re.sub(r"[\r\n]+", " ", subject or "")[:150]
+    if not to or not _ADDR.match(to) or not configured() or not _allowed(to.lower()): return False
     def run():
         try: send(to, subject, body)
         except Exception as e: print("AVISO: no se pudo enviar el correo:", type(e).__name__, flush=True)

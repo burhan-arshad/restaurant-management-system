@@ -34,12 +34,23 @@ def client_ip(req):
     return req.client.host if req.client else "?"
 def _recent(k, per):
     t = time.time(); HITS[k] = [x for x in HITS[k] if t - x < per]; return HITS[k]
+def _gc():  # limpia solo lo caducado; NUNCA borra los bloqueos vigentes (antes HITS.clear() permitia saltarse el bloqueo inundando la tabla)
+    t = time.time()
+    for k in [k for k, v in HITS.items() if not v or t - v[-1] > FAIL_WINDOW]: HITS.pop(k, None)
+    if len(HITS) > 60000:  # ataque distribuido: se sacrifican primero los contadores normales, y solo al final los de fallos
+        for k in [k for k in HITS if k[0] != "fail"][:len(HITS) - 30000]: HITS.pop(k, None)
+        for k in list(HITS)[:max(0, len(HITS) - 60000)]: HITS.pop(k, None)
 def limit(req: Request, key, n=10, per=60):
-    if len(HITS) > 20000: HITS.clear()
+    if len(HITS) > 20000: _gc()
     h = _recent((key, client_ip(req)), per)
     if len(h) >= n: raise HTTPException(429, "Demasiadas peticiones")
     h.append(time.time())
 FAIL_WINDOW = 900
+_DUMMY = None
+def fake_vp(pw):  # mismo coste que una comprobacion real: no se puede saber por el tiempo si el usuario existe
+    global _DUMMY
+    _DUMMY = _DUMMY or hp("dummy-password")
+    vp(pw, _DUMMY)
 def check_lock(req, account):  # 8 fallos desde una IP, o 50 en total, bloquean la cuenta 15 minutos
     if len(_recent(("fail", account, client_ip(req)), FAIL_WINDOW)) >= 8 or len(_recent(("fail", account), FAIL_WINDOW)) >= 50:
         raise HTTPException(429, "Demasiados intentos fallidos. Espera 15 minutos")
@@ -49,10 +60,14 @@ def failed(req, account):
 def csv_safe(v):  # evita formulas en Excel (=, +, -, @) con datos escritos por clientes
     return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
 
-CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://www.gstatic.com; "
+CSP = ("default-src 'self'; script-src 'self' 'nonce-{n}' 'wasm-unsafe-eval' blob: https://www.gstatic.com; script-src-attr 'none'; "
        "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob: https://www.gstatic.com; "
        "worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'none'; form-action 'self'")
 UPLOAD = re.compile(r"^/api/.*/(proofs|proof|model|image|logo)$")
+
+GUESS = re.compile(r"^/(api/r/[^/]+/(track|receipt|day-report|reservations)/|r/[^/]+/(receipt|day)/)")
+def _guess_key(scope): return ("guess", client_ip(Request(scope)))
+def _prune_guess(k, per=600): return _recent(k, per)
 
 class Guard:
     """Middleware ASGI: limita el tamano de las peticiones y anade las cabeceras de seguridad."""
@@ -62,15 +77,22 @@ class Guard:
         path = scope["path"]
         cap = storage.MAX_MODEL + 1024 if UPLOAD.match(path) else 256 * 1024
         headers = dict(scope["headers"]); size = [0]
-        extra = [(b"x-content-type-options", b"nosniff"), (b"x-frame-options", b"SAMEORIGIN"), (b"referrer-policy", b"same-origin"), (b"content-security-policy", CSP.encode())]
+        nonce = secrets.token_urlsafe(16); scope["csp_nonce"] = nonce  # un valor nuevo por peticion: solo los <script> que pone el servidor se ejecutan
+        extra = [(b"x-content-type-options", b"nosniff"), (b"x-frame-options", b"SAMEORIGIN"), (b"referrer-policy", b"same-origin"), (b"content-security-policy", CSP.format(n=nonce).encode())]
         if os.getenv("ENV") == "production": extra.append((b"strict-transport-security", b"max-age=31536000"))
         if path.startswith("/api/"): extra.append((b"cache-control", b"no-store"))
+        guess = GUESS.match(path) is not None; gk = _guess_key(scope) if guess else None
         async def out(m):
-            if m["type"] == "http.response.start": m["headers"] = list(m.get("headers", [])) + extra
+            if m["type"] == "http.response.start":
+                m["headers"] = list(m.get("headers", [])) + extra
+                if guess and m["status"] in (404, 422): HITS[gk].append(time.time())  # solo cuentan los codigos que NO existen
             await send(m)
         async def too_big():
             await out({"type": "http.response.start", "status": 413, "headers": [(b"content-type", b"application/json")]})
             await send({"type": "http.response.body", "body": b'{"detail":"Peticion demasiado grande"}'})
+        if guess and len(_prune_guess(gk)) >= 30:  # 30 codigos inexistentes en 10 min desde una IP: se corta (los codigos tienen 48 bits, pero no se deja ni probar)
+            await out({"type": "http.response.start", "status": 429, "headers": [(b"content-type", b"application/json")]})
+            return await send({"type": "http.response.body", "body": b'{"detail":"Demasiadas peticiones"}'})
         try: declared = int(headers.get(b"content-length", b"0"))
         except ValueError: declared = cap + 1
         if declared > cap: return await too_big()
@@ -81,3 +103,10 @@ class Guard:
                 if size[0] > cap: raise HTTPException(413, "Peticion demasiado grande")
             return m
         await self.app(scope, inp, out)
+
+COMMON_PW = {"password", "password1", "12345678", "123456789", "1234567890", "qwertyui", "qwerty123", "11111111", "00000000", "iloveyou", "admin123", "administrator", "letmein1", "welcome1", "abc12345", "passw0rd", "restaurant", "restaurante", "staropps", "starops1"}
+def weak_password(pw, *names):
+    """Contrasenas de dueno: no solo 'larga', tambien que no sea de las primeras que prueba cualquier atacante."""
+    p = (pw or "").lower()
+    if p in COMMON_PW or len(set(p)) < 4: return True
+    return any(n and n.lower().split("@")[0] in p for n in names if n and len(n.split("@")[0]) >= 4)

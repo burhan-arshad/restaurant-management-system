@@ -14,7 +14,7 @@ from . import billing, storage, twofa, mailer, backup as bk
 from .db import engine, get_db
 from .models import (Restaurant, User, Category, Item, OptionGroup, Option, DiningTable, Order, OrderLine, BusinessDay, Expense, TableAlert,
                      Invoice, WeeklyMenuItem, Plan, SubPayment, PlatformLog, PlatformAccount, PaymentProof, Setting, Org, now)
-from .security import SECRET, hp, vp, pw_mark, temp_password, limit, check_lock, failed, client_ip, csv_safe, make_token
+from .security import SECRET, hp, vp, pw_mark, weak_password, temp_password, limit, check_lock, failed, client_ip, csv_safe, make_token
 
 router = APIRouter()
 EMAIL = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
@@ -34,7 +34,9 @@ def ensure_admin(db):
 def email_taken(db, email):
     return bool(db.exec(select(User).where(func.lower(User.username) == email)).first()
                 or db.exec(select(PlatformAccount).where(PlatformAccount.email == email)).first())
-def new_restaurant(db, name, email, password_hash, tables, agent_id=None, contact="", phone="", city="", currency="USD", timezone="UTC"):
+LANGUAGES = ("en", "es")  # to add a language: a new block in static/common.js (I18N) and static/menu-extra.js (TXX) + its code here
+def new_restaurant(db, name, email, password_hash, tables, agent_id=None, contact="", phone="", city="", currency="USD", timezone="UTC", language="en"):
+    if language not in LANGUAGES: raise HTTPException(422, "language")
     """Crea un restaurante SIEMPRE pendiente de aprobacion."""
     email = email.strip().lower()
     if email_taken(db, email): raise HTTPException(409, "Este email ya tiene una cuenta")
@@ -46,7 +48,7 @@ def new_restaurant(db, name, email, password_hash, tables, agent_id=None, contac
     while db.exec(select(Restaurant).where(Restaurant.slug == slug)).first(): n += 1; slug = f"{base}-{n}"
     tp = billing.plan_of(db, "trial")
     r = Restaurant(slug=slug, name=name.strip(), plan="trial", status="pending", created_at=now(), agent_id=agent_id,
-                   contact_name=contact.strip(), phone=phone.strip(), city=city.strip(), billing_email=email, currency=currency, timezone=timezone)
+                   contact_name=contact.strip(), phone=phone.strip(), city=city.strip(), billing_email=email, currency=currency, timezone=timezone, language=language)
     if tp: billing.apply_plan(r, tp)
     db.add(r); db.commit(); db.refresh(r)
     db.add(User(restaurant_id=r.id, username=email, password_hash=password_hash, role="owner"))
@@ -111,7 +113,7 @@ def account_password(b: NewPw, request: Request, a=Depends(account), db=Depends(
 def account_2fa_setup(a=Depends(account), db=Depends(get_db)):
     if a.totp_enabled: raise HTTPException(409, "Ya activado")
     a.totp_secret = twofa.new_secret(); db.add(a); db.commit(); link = twofa.uri(a.totp_secret, a.email); b = io.BytesIO()
-    segno.make(link, error="m").save(b, kind="svg", scale=5, border=2, xmldecl=False)
+    segno.make(link, error="m").save(b, kind="svg", scale=6, border=4, xmldecl=False, dark="#000000", light="#ffffff")
     return {"secret": a.totp_secret, "qr_svg": b.getvalue().decode()}
 @router.post("/api/account/2fa/enable")
 def account_2fa_enable(b: CodeIn, a=Depends(account), db=Depends(get_db)):
@@ -165,7 +167,7 @@ def plat_row(db, r):
             "owner": ow.username if ow else "", "orders": count(db, Order, Order.restaurant_id == r.id), "last_order": last.isoformat() if last else "",
             "active": billing.is_active(r), "mrr_cents": billing.mrr_cents(db, r), "cancel": bool(r.cancel_at_period_end),
             "tables": count(db, DiningTable, DiningTable.restaurant_id == r.id), "staff": count(db, User, User.restaurant_id == r.id, User.role != "owner"),
-            "created": r.created_at.isoformat() if r.created_at else "", "currency": r.currency, "timezone": r.timezone,
+            "created": r.created_at.isoformat() if r.created_at else "", "currency": r.currency, "timezone": r.timezone, "language": r.language,
             "branch_of": (db.get(Restaurant, r.branch_of).name if r.branch_of and db.get(Restaurant, r.branch_of) else "")}
 def user_dict(u, r=None):
     return {"id": u.id, "username": u.username, "login_id": u.username if u.role == "owner" and "@" in u.username else f"{u.username}@{r.slug}" if r else u.username,
@@ -193,7 +195,7 @@ def plat_detail(rid: int, db=Depends(get_db)):
 class CreateIn(BaseModel):
     restaurant_name: str = Field(min_length=2, max_length=60); email: str = Field(pattern=EMAIL, max_length=120)
     contact_name: str = Field("", max_length=60); phone: str = Field("", max_length=30); city: str = Field("", max_length=60); tables: int = Field(10, ge=0, le=50)
-    currency: str = Field("USD", pattern="^[A-Z]{3}$"); timezone: str = Field("UTC", max_length=60)
+    currency: str = Field("USD", pattern="^[A-Z]{3}$"); timezone: str = Field("UTC", max_length=60); language: str = Field("en", pattern="^[a-z]{2}$")
 class AdminCreateIn(CreateIn): plan: str = Field("trial", max_length=20); trial_days: int = Field(30, ge=0, le=365); months: int = Field(0, ge=0, le=36); agent_id: int | None = None
 class ApproveIn(BaseModel): plan: str = Field("trial", max_length=20); trial_days: int = Field(30, ge=0, le=365); months: int = Field(0, ge=0, le=36)
 class ReasonIn(BaseModel): reason: str = Field("", max_length=200)
@@ -223,7 +225,7 @@ def approve(db, r, b):
 def plat_create(b: AdminCreateIn, db=Depends(get_db)):
     if b.agent_id and not db.exec(select(PlatformAccount).where(PlatformAccount.id == b.agent_id, PlatformAccount.role == "agent")).first(): raise HTTPException(422, "Agente desconocido")
     if not billing.plan_of(db, b.plan) or not (b.trial_days or b.months): raise HTTPException(422, "Plan o duracion no validos")
-    r = new_restaurant(db, b.restaurant_name, b.email, "!sin-contrasena", b.tables, b.agent_id, b.contact_name, b.phone, b.city, b.currency, b.timezone)
+    r = new_restaurant(db, b.restaurant_name, b.email, "!sin-contrasena", b.tables, b.agent_id, b.contact_name, b.phone, b.city, b.currency, b.timezone, b.language)
     return approve(db, r, b)
 @router.post("/api/platform/restaurants/{rid}/approve", dependencies=[Depends(admin)])
 def plat_approve(rid: int, b: ApproveIn, db=Depends(get_db)):
@@ -312,6 +314,7 @@ CURRENCIES = "USD EUR GBP PKR INR AED SAR QAR KWD BHD OMR TRY EGP MAD TND DZD NG
 def plat_reset(rid: int, b: PwResetIn, db=Depends(get_db)):
     u = owner_of(db, rid)
     if not u: raise HTTPException(404)
+    if weak_password(b.password, u.username): raise HTTPException(422, "weak_password")
     set_password(db, u, b.password); billing.log(db, "reset_password", rid, u.username); return {"ok": True}
 @router.get("/api/platform/users", dependencies=[Depends(admin)])
 def plat_users(db=Depends(get_db)):
@@ -489,7 +492,7 @@ def agent_overview(a=Depends(agent), db=Depends(get_db)):
 @router.post("/api/agent/restaurants", status_code=201)
 def agent_submit(b: CreateIn, request: Request, a=Depends(agent), db=Depends(get_db)):
     limit(request, "agentadd", 30, 3600)
-    r = new_restaurant(db, b.restaurant_name, b.email, "!sin-contrasena", b.tables, a.id, b.contact_name, b.phone, b.city, b.currency, b.timezone)
+    r = new_restaurant(db, b.restaurant_name, b.email, "!sin-contrasena", b.tables, a.id, b.contact_name, b.phone, b.city, b.currency, b.timezone, b.language)
     mailer.notify(os.getenv("ADMIN_EMAIL", DEFAULT_ADMIN), f"New restaurant from agent {a.name}: {r.name}", f"{r.name} / {b.email}. Approve it in the admin panel.")
     billing.log(db, "agent_submit", r.id, a.email); return {"id": r.id, "status": r.status}
 @router.post("/api/agent/restaurants/{rid}/proofs", status_code=201)

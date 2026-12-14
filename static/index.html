@@ -12,7 +12,6 @@
 <body>
   <div class="top">
     <div class="brand" id="brand">Star<br><b>Kebab</b><small id="tag"></small></div>
-    <div class="lang"><button data-l="es">ES</button><button data-l="en">EN</button></div>
   </div>
   <div id="view">
     <div class="hero">
@@ -90,7 +89,7 @@
     Object.assign(TX.es, TXX.es); Object.assign(TX.en, TXX.en);
     const AL = { gluten: ["Gluten", "Gluten"], lacteos: ["Lácteos", "Dairy"], sesamo: ["Sésamo", "Sesame"], huevo: ["Huevo", "Egg"], mostaza: ["Mostaza", "Mustard"], frutos_secos: ["Frutos secos", "Nuts"], soja: ["Soja", "Soy"], pescado: ["Pescado", "Fish"] };
     let EDITING = null;
-    let L = localStorage.lang == "es" ? "es" : "en", M = null, cart = [], cur = null, SRCH = "", AF = new Set(), TIP = "0"; const t = k => TX[L][k], items = () => M.categories.flatMap(c => c.items), by = id => items().find(i => i.id == id), alName = c => AL[c] ? AL[c][L == "en" ? 1 : 0] : c;
+    let L = LG, M = null, cart = [], cur = null, SRCH = "", AF = new Set(), TIP = "0"; const t = k => TX[L][k], items = () => M.categories.flatMap(c => c.items), by = id => items().find(i => i.id == id), alName = c => AL[c] ? AL[c][L == "en" ? 1 : 0] : c;
     const key = l => l.item_id + ":" + [...l.opts].sort((a, b) => a - b).join(","), count = () => cart.reduce((a, l) => a + l.qty, 0), total = () => cart.reduce((a, l) => a + l.unit * l.qty, 0);
     const tipC = () => TIP == "c" ? Math.min(total(), Math.max(0, Math.round(parseFloat($("#tipc").value || 0) * 100) || 0)) : Math.round(total() * (+TIP) / 100);
     function addLine(i, opts, q = 1) { const o = i.groups.flatMap(g => g.options).filter(x => opts.includes(x.id)); const l = { item_id: i.id, opts, qty: q, unit: i.price_cents + o.reduce((a, x) => a + x.price_cents, 0) }; const e = cart.find(x => key(x) == key(l)); e ? e.qty += q : cart.push(l) }
@@ -185,11 +184,10 @@
       };
       await draw(); stop = live(`/ws/r/${SLUG}/track/${code}`, draw); poll = setInterval(draw, 20000)
     }
-    document.querySelectorAll(".lang button").forEach(b => b.onclick = () => { L = b.dataset.l; localStorage.lang = L; M && (localStorage.getItem("trk-" + SLUG) ? showTrack() : render()) });
     $("[name=nm]").value = localStorage.cname || "";
     api("/tables").then(x => { TBL.push(...x.tables); tableUI() }).catch(() => { });
     api("/menu").then(async m => {
-      M = m; setCur(m.restaurant.currency); document.title = m.restaurant.name; const p = m.restaurant.name.split(" "); $("#brand").innerHTML = (m.restaurant.logo ? `<img src="/r/${SLUG}/img/${m.restaurant.logo}" alt="" style="height:40px;max-width:130px;object-fit:contain;display:block;margin-bottom:4px;border-radius:8px">` : "") + `${esc(p[0])}<br><b>${esc(p.slice(1).join(" ") || "")}</b><small id="tag"></small>`; lang(); extraUI(); const code = localStorage.getItem("trk-" + SLUG);
+      M = m; if (useLang(m.restaurant.language)) return; setCur(m.restaurant.currency); document.title = m.restaurant.name; const p = m.restaurant.name.split(" "); $("#brand").innerHTML = (m.restaurant.logo ? `<img src="/r/${SLUG}/img/${m.restaurant.logo}" alt="" style="height:40px;max-width:130px;object-fit:contain;display:block;margin-bottom:4px;border-radius:8px">` : "") + `${esc(p[0])}<br><b>${esc(p.slice(1).join(" ") || "")}</b><small id="tag"></small>`; lang(); extraUI(); const code = localStorage.getItem("trk-" + SLUG);
       if (code && localStorage.getItem("edit-" + SLUG)) { try { const o = await api("/track/" + code); if (o.status == "new" && !o.paid) { o.lines.forEach(l => { const it = by(l.item_id); if (it) addLine(it, (l.option_ids || []).filter(Boolean), l.qty) }); EDITING = { code, number: o.number }; editMode(true, o.number); render(); return } } catch (e) { } localStorage.removeItem("edit-" + SLUG) }
       code ? showTrack() : (render(), setTimeout(queueThumbs, 700))
     }).catch(() => $("#menu").innerHTML = '<p class="err">Restaurant not found.</p>');

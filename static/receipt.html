@@ -100,7 +100,6 @@
 <body>
     <div class="bar"><button class="btn" id="pr"></button><a class="btn ghost" id="pdf"></a><a class="btn ghost" id="wa"
             target="_blank" rel="noopener"></a>
-        <div class="lang"><button data-l="es">ES</button><button data-l="en">EN</button></div>
     </div>
     <div class="paper" id="p"></div>
     <script src="/static/common.js"></script>
@@ -108,7 +107,7 @@
         langBox(); const CODE = location.pathname.split("/")[4];
         (async () => {
             try {
-                const o = await api("/receipt/" + CODE); setCur((o.restaurant || {}).currency); const m = (c) => eur(c), nm = l => ln(l), tot = o.total_cents + o.tip_cents;
+                const o = await api("/receipt/" + CODE); if (useLang((o.restaurant || {}).language)) return; setCur((o.restaurant || {}).currency); const m = (c) => eur(c), nm = l => ln(l), tot = o.total_cents + o.tip_cents;
                 $("#pr").textContent = tr("rcPrint"); $("#pdf").textContent = tr("rcPdf"); $("#wa").textContent = tr("rcWa"); $("#pr").onclick = () => print();
                 $("#pdf").href = `/r/${SLUG}/receipt/${CODE}.pdf?lang=${LG}&dl=1`;
                 $("#wa").href = "https://wa.me/?text=" + encodeURIComponent(tr("waMsg").replace("{n}", o.number).replace("{r}", o.restaurant.name).replace("{t}", m(tot)) + "\n" + location.origin + `/r/${SLUG}/receipt/${CODE}?lang=${LG}`);

@@ -19,7 +19,7 @@ class Restaurant(SQLModel, table=True):
     notes: str = Field(default="", sa_column_kwargs={"server_default": ""}); discount_pct: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); reminder_key: str = Field(default="", sa_column_kwargs={"server_default": ""}); created_at: Optional[NaiveDatetime] = None
     contact_name: str = Field(default="", sa_column_kwargs={"server_default": ""}); phone: str = Field(default="", sa_column_kwargs={"server_default": ""}); city: str = Field(default="", sa_column_kwargs={"server_default": ""})
     agent_id: Optional[int] = None; approved_at: Optional[NaiveDatetime] = None
-    timezone: str = Field(default="UTC", sa_column_kwargs={"server_default": "UTC"}); logo: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    timezone: str = Field(default="UTC", sa_column_kwargs={"server_default": "UTC"}); language: str = Field(default="en", sa_column_kwargs={"server_default": "en"}); logo: str = Field(default="", sa_column_kwargs={"server_default": ""})
     org_id: Optional[int] = Field(default=None, index=True); branch_of: Optional[int] = None  # branch_of = id de la sede principal
     delivery_on: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); delivery_fee_cents: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); delivery_min_cents: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     reservations_on: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); paper_mm: int = Field(default=80, sa_column_kwargs={"server_default": "80"})

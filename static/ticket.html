@@ -60,7 +60,7 @@
     <script>
         (async () => {
             const q = new URLSearchParams(location.search); try {
-                const [o, m] = await Promise.all([api("/staff/orders/" + q.get("id"), {}, 1), api("/menu")]); const rs = m.restaurant || {}; setCur(rs.currency); document.documentElement.style.setProperty("--pw", (rs.paper_mm == 58 ? 58 : 80) + "mm");
+                const [o, m] = await Promise.all([api("/staff/orders/" + q.get("id"), {}, 1), api("/menu")]); const rs = m.restaurant || {}; if (useLang(rs.language)) return; setCur(rs.currency); document.documentElement.style.setProperty("--pw", (rs.paper_mm == 58 ? 58 : 80) + "mm");
                 $("#t").innerHTML = `<div class="c"><b>${esc(m.restaurant.name.toUpperCase())}</b></div><h1>#${o.number}</h1><div class="c">${o.channel == "table" ? tr("tkTable") + " " + esc(o.table_no || "?") : o.channel == "delivery" ? tr("delv") : tr("tkTake")}${o.customer_name ? " · " + esc(o.customer_name) : ""}</div>${o.channel == "delivery" ? `<div class="c">${esc(o.address)}<br>${esc(o.phone)}</div>` : ""}<hr><ul>${o.lines.map(l => `<li>${l.qty}× ${esc(ln(l))}${l.options.length ? `<small>+ ${lo(l).map(esc).join(", ")}</small>` : ""}</li>`).join("")}</ul>${o.note ? `<hr><b>${tr("tkNote")}: ${esc(o.note)}</b>` : ""}<hr><div class="c">${new Date(o.created_at + "Z").toLocaleTimeString(LG == "en" ? "en-GB" : "es-ES", { hour: "2-digit", minute: "2-digit" })} · ${money(o.total_cents)} · ${o.paid ? tr("tkPaid") : tr("tkUnpaid")}</div>`;
                 if (q.get("print")) setTimeout(() => print(), 300)
             } catch (e) { $("#t").textContent = tr("tkNo") }

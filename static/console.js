@@ -48,12 +48,12 @@ function twofaBox(me) {
 }
 document.addEventListener("click", async e => {
     if (e.target.id != "tfstart") return;
-    try { const s = await call("/api/account/2fa/setup", "POST"); $("#tfbox").innerHTML = `<h3>Scan this code</h3><div style="background:#fff;border-radius:12px;padding:8px;max-width:220px;margin:10px 0">${s.qr_svg}</div><p class="mut" style="word-break:break-all">${esc(s.secret)}</p><form id="tfon" style="display:grid;gap:10px;margin-top:10px"><input name="c" inputmode="numeric" maxlength="8" placeholder="6-digit code" required><button class="btn">Confirm</button></form>` } catch (x) { fail(x) }
+    try { const s = await call("/api/account/2fa/setup", "POST"); $("#tfbox").innerHTML = `<h3>Scan this code</h3><div style="background:#fff;color:#000;border-radius:12px;padding:10px;max-width:240px;margin:10px 0">${s.qr_svg}</div><p class="mut" style="word-break:break-all">${esc(s.secret)}</p><form id="tfon" style="display:grid;gap:10px;margin-top:10px"><input name="c" inputmode="numeric" maxlength="8" placeholder="6-digit code" required><button class="btn">Confirm</button></form>` } catch (x) { fail(x) }
 });
 document.addEventListener("submit", async e => {
     const f = e.target; if (f.id != "tfon" && f.id != "tfoff") return; e.preventDefault();
     try {
-        if (f.id == "tfon") { const r = await call("/api/account/2fa/enable", "POST", { code: f.c.value }); $("#tfbox").innerHTML = `<h3>Save your recovery codes</h3><p class="mut">Each works once if you lose your phone.</p><pre>${r.recovery_codes.map(esc).join("\n")}</pre><button type="button" class="btn" onclick="location.reload()">I saved them</button>` }
+        if (f.id == "tfon") { const r = await call("/api/account/2fa/enable", "POST", { code: f.c.value }); $("#tfbox").innerHTML = `<h3>Save your recovery codes</h3><p class="mut">Each works once if you lose your phone.</p><pre>${r.recovery_codes.map(esc).join("\n")}</pre><button type="button" class="btn" id="tfdone">I saved them</button>`; $("#tfdone").onclick = () => location.reload() }
         else { await call("/api/account/2fa/disable", "POST", { password: f.p.value, code: f.c.value }); location.reload() }
     } catch (x) { fail(x) }
 });

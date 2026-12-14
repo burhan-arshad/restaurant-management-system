@@ -123,7 +123,7 @@ Redis-backed rate limit and websockets for several instances, backups, direct ES
 
 ## v1.3 — new features
 
-- **English by default** (Spanish still available with the ES/EN switch).
+- **Language per restaurant** (like the currency): chosen at signup, changed in Settings. Customers, kitchen, waiter, admin and receipts of that restaurant all use it; there is no ES/EN switch any more. Home, pricing and sign-up follow the visitor's browser language. Available: English (default) and Spanish. Adding a language = one new block in `static/common.js` (`I18N`) and `static/menu-extra.js` (`TXX`) + its code in `LANGUAGES` (`app/console.py`) and `LANGS` (`static/common.js`).
 - **Currency + time zone** are required at signup and editable in Settings. Reports, PDFs, receipts and tickets use the restaurant's currency; day numbering and "today" use its time zone. Payment methods are generic (bank / cash / card / wallet / online / other) so they work in any country.
 - **Logo and dish photos** (PNG/JPG/WEBP, 1 MB each, `IMAGE_QUOTA_MB` per restaurant). Set the 3D model as before.
 - **Several branches**: Owner > Branches. Each extra branch is a separate restaurant (own menu, tables, staff, reports) with the same owner login, a switcher in the header and a combined report. The extra-branch fee is the `branch` plan (default 9.00/month, 90.00/year; edit it in Platform admin > Plans). It is paid only when a branch is added: upload the receipt, the admin approves the branch.
@@ -133,3 +133,13 @@ Redis-backed rate limit and websockets for several instances, backups, direct ES
 - **Kitchen printer**: tickets in 58 mm or 80 mm (Settings). Auto-print checkbox in the kitchen screen. For no-dialog printing start Chrome with `--kiosk-printing` and set the thermal printer as default.
 - **Waiter alerts**: sound-unlock banner, repeating beep until attended, vibration, 10 s refresh.
 - `TRUST_PROXY` is now the number of trusted proxy hops (Render/Cloudflare: 1 or 2). Platform admin > System shows "your IP" to verify it.
+
+## Security notes (v1.3.2)
+
+Tested: auth on every route, role matrix, tenant isolation (IDOR), JWT forgery, injection payloads, path traversal, uploads, brute force, websocket auth, headers, XSS review of every page, `bandit` (0 high / 0 medium) and `pip-audit` (no known vulnerabilities). See `SECURITY-AUDIT-BRIEF.md` (give it to an external auditor) and `static/SECURITY.md` (public disclosure policy, linked from `/.well-known/security.txt`).
+
+Hardening done: strict CSP (per-request nonce, no inline scripts or handlers); service-worker cache isolated per session; lock-out cannot be wiped by flooding; login timing equalised; public code guessing throttled; websocket token sent as first message (never in the URL); staff passwords 8+ and not common; owner passwords not common; deeply nested JSON gives 400; mail throttled per recipient; demo accounts get random passwords in production; price limits fit large currencies.
+
+Known and accepted: `style-src` still allows inline styles; tokens live in `localStorage` (no server-side revocation except password change); single-process rate limits (one instance); no third-party audit yet (use the brief).
+
+Production checklist: `ENV=production`, `SECRET_KEY` (32+ chars), `PUBLIC_URL`, `TRUST_PROXY=<hops>`, do not set `SEED_DEMO` (or set `OWNER_PASSWORD`/`KITCHEN_PASSWORD`), 2-step verification for the software admin, HTTPS only, `pip install -r requirements.lock` for reproducible builds.

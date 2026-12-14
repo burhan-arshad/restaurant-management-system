@@ -66,7 +66,7 @@ async function profileCard() {
   <div style="display:flex;gap:12px;align-items:center;margin:10px 0">${p.logo ? `<img src="/r/${SLUG}/img/${p.logo}" alt="" style="height:56px;max-width:140px;object-fit:contain;border-radius:8px;background:#fff">` : ""}<label class="btn ghost sm">${tr("logoUp")}<input type="file" id="logofile" accept="image/png,image/jpeg,image/webp" hidden></label>${p.logo ? `<button class="btn ghost sm" id="logodel">${tr("logoDel")}</button>` : ""}</div>
   <p class="mut" style="font-size:.8rem;margin-bottom:10px">${tr("logoHelp")}</p>
   <form id="prf" style="display:grid;gap:10px"><label>${tr("prName")}<input name="name" value="${esc(p.name)}" minlength="2" maxlength="60" required></label>
-  <label>${tr("prCur")}<select name="currency">${curOptions(p.currency)}</select></label><label>${tr("prTz")}<select name="timezone">${tzOptions(p.timezone)}</select></label>
+  <label>${tr("prLang")}<select name="language">${langOptions(p.language || LG)}</select></label><label>${tr("prCur")}<select name="currency">${curOptions(p.currency)}</select></label><label>${tr("prTz")}<select name="timezone">${tzOptions(p.timezone)}</select></label>
   <label class="tg"><input type="checkbox" name="delivery_on" ${p.delivery_on ? "checked" : ""}> ${tr("prDelOn")}</label>
   <label>${tr("prFee")}<input name="fee" type="number" min="0" step="0.01" value="${cents(p.delivery_fee_cents)}"></label><label>${tr("prMin")}<input name="min" type="number" min="0" step="0.01" value="${cents(p.delivery_min_cents)}"></label>
   <label class="tg"><input type="checkbox" name="reservations_on" ${p.reservations_on ? "checked" : ""}> ${tr("prResOn")}</label>
@@ -74,7 +74,7 @@ async function profileCard() {
   <button class="btn">${tr("prSave")}</button></form>`;
   document.getElementById("prf").onsubmit = async e => {
     e.preventDefault(); const f = e.target, c = v => Math.round(parseFloat(v || 0) * 100) || 0;
-    try { await oapi("/owner/profile", { method: "PUT", body: { name: f.name.value, currency: f.currency.value, timezone: f.timezone.value, delivery_on: f.delivery_on.checked, delivery_fee_cents: c(f.fee.value), delivery_min_cents: c(f.min.value), reservations_on: f.reservations_on.checked, paper_mm: +f.paper_mm.value } }); alert(tr("prSaved")); location.reload() } catch (x) { alert(tr("aBad")) }
+    try { await oapi("/owner/profile", { method: "PUT", body: { name: f.name.value, language: f.language.value, currency: f.currency.value, timezone: f.timezone.value, delivery_on: f.delivery_on.checked, delivery_fee_cents: c(f.fee.value), delivery_min_cents: c(f.min.value), reservations_on: f.reservations_on.checked, paper_mm: +f.paper_mm.value } }); alert(tr("prSaved")); useLang(f.language.value) || location.reload() } catch (x) { alert(tr("aBad")) }
   }
 }
 function bulkCard() {

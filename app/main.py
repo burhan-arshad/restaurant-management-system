@@ -1,12 +1,13 @@
-import csv, io, math, smtplib, os, types, re, json, unicodedata, hmac, hashlib, secrets, time, collections
+import asyncio, csv, io, math, smtplib, os, types, re, json, unicodedata, hmac, hashlib, secrets, time, collections
 from datetime import datetime, timedelta
 from pathlib import Path
 import jwt, segno
 from email.message import EmailMessage
 from alembic import command
 from alembic.config import Config
+from starlette.websockets import WebSocketState
 from fastapi import FastAPI, Depends, HTTPException, Request, BackgroundTasks, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from fpdf import FPDF
@@ -15,11 +16,22 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select, func
 from .db import engine, get_db
 from . import fiscal, twofa, billing, storage, console, mailer, backup as bk
-from .security import SECRET, HITS, hp, vp, pw_mark, make_token, limit, check_lock, failed, csv_safe, Guard
+from .security import SECRET, HITS, hp, vp, fake_vp, weak_password, temp_password, pw_mark, make_token, limit, check_lock, failed, csv_safe, Guard
 from .console import plan_dict, use_recovery
 from .models import Restaurant, User, Category, Item, Order, OrderLine, OptionGroup, Option, DiningTable, BusinessDay, Expense, TableAlert, Invoice, Plan, SubPayment, WeeklyMenuItem, PaymentProof, Review, Reservation, Org, now
 
 ROOT = Path(__file__).resolve().parent.parent
+
+_PAGES = {}
+def page(request: Request, name: str, slug: str = ""):
+    """HTML con el nonce de esta peticion en cada <script>: sin 'unsafe-inline' en la CSP, un XSS no puede ejecutar codigo."""
+    f = ROOT / "static" / name; m = f.stat().st_mtime
+    if _PAGES.get(name, (0,))[0] != m: _PAGES[name] = (m, f.read_text(encoding="utf-8"))
+    html = re.sub(r"<script(?=[\s>])", '<script nonce="' + request.scope.get("csp_nonce", "") + '"', _PAGES[name][1])
+    if slug:  # el idioma es del restaurante: va dentro de la pagina, asi no hay parpadeo ni recarga en la primera visita
+        with Session(engine) as db: r = db.exec(select(Restaurant).where(Restaurant.slug == slug)).first()
+        if r and r.language in console.LANGUAGES: html = html.replace("<head>", f'<head><meta name="rlang" content="{r.language}">', 1)
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 def rest(slug: str, db=Depends(get_db)):
     r = db.exec(select(Restaurant).where(Restaurant.slug == slug)).first()
@@ -58,32 +70,32 @@ class LineIn(BaseModel): item_id: int; qty: int = Field(ge=1, le=20); options: l
 class OrderIn(BaseModel):
     channel: str = Field(pattern="^(table|takeaway|delivery)$"); table_no: str = Field("", max_length=10)
     phone: str = Field("", max_length=30); address: str = Field("", max_length=250); request_id: str = Field("", pattern=r"^[A-Za-z0-9_-]{0,40}$")
-    customer_name: str = Field(min_length=1, max_length=40); note: str = Field("", max_length=200); tip_cents: int = Field(0, ge=0, le=20000)
+    customer_name: str = Field(min_length=1, max_length=40); note: str = Field("", max_length=200); tip_cents: int = Field(0, ge=0, le=100_000_000)
     payment_method: str = Field("cash", pattern="^(cash|card_counter)$")
     lines: list[LineIn] = Field(min_length=1, max_length=30)
 class LoginIn(BaseModel): username: str = Field(max_length=40); password: str = Field(max_length=100); code: str = Field("", max_length=20)
 class ItemIn(BaseModel):
     category_id: int; name: str = Field(min_length=1, max_length=80); description: str = Field("", max_length=300)
-    price_cents: int = Field(ge=0, le=100000); available: bool = True
+    price_cents: int = Field(ge=0, le=100_000_000); available: bool = True
     name_en: str | None = Field(None, max_length=80); description_en: str | None = Field(None, max_length=300); prep_minutes: int = Field(8, ge=1, le=120)
     model: str | None = Field(None, pattern="^[a-z0-9_-]{1,80}$"); size_cm: int | None = Field(None, ge=1, le=100); allergens: str = Field("", max_length=80, pattern=r"^[^<>\"'&`]*$")
 class ItemPatch(BaseModel):
     prep_minutes: int | None = Field(None, ge=1, le=120)
     name_en: str | None = Field(None, max_length=80); description_en: str | None = Field(None, max_length=300)
     name: str | None = Field(None, min_length=1, max_length=80); description: str | None = Field(None, max_length=300)
-    price_cents: int | None = Field(None, ge=0, le=100000); available: bool | None = None
+    price_cents: int | None = Field(None, ge=0, le=100_000_000); available: bool | None = None
 class CatIn(BaseModel): name: str = Field(min_length=1, max_length=60); name_en: str | None = Field(None, max_length=60); sort: int = 0
 class CatPatch(BaseModel): name: str | None = Field(None, min_length=1, max_length=60); name_en: str | None = Field(None, max_length=60)
-class OptIn(BaseModel): name: str = Field(min_length=1, max_length=40); name_en: str | None = Field(None, max_length=40); price_cents: int = Field(0, ge=0, le=10000)
+class OptIn(BaseModel): name: str = Field(min_length=1, max_length=40); name_en: str | None = Field(None, max_length=40); price_cents: int = Field(0, ge=0, le=10_000_000)
 class GroupIn(BaseModel): name: str = Field(min_length=1, max_length=40); name_en: str | None = Field(None, max_length=40); required: bool = False; multi: bool = False; options: list[OptIn] = Field(min_length=1, max_length=20)
 class SignupIn(BaseModel):
     restaurant_name: str = Field(min_length=2, max_length=60); email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=120)
     password: str = Field(min_length=8, max_length=100); tables: int = Field(10, ge=0, le=50)
-    currency: str = Field(pattern="^[A-Z]{3}$"); timezone: str = Field("UTC", max_length=60)
+    currency: str = Field(pattern="^[A-Z]{3}$"); timezone: str = Field("UTC", max_length=60); language: str = Field("en", pattern="^[a-z]{2}$")
     contact_name: str = Field("", max_length=60); phone: str = Field("", max_length=30); city: str = Field("", max_length=60); agent_code: str = Field("", max_length=20)
 class StaffIn(BaseModel):
-    username: str = Field(min_length=3, max_length=60, pattern=r"^[A-Za-z0-9_.-]+$"); password: str = Field(min_length=6, max_length=100); role: str = Field(pattern="^(cashier|waiter|kitchen)$")
-class PwIn(BaseModel): password: str = Field(min_length=6, max_length=100)
+    username: str = Field(min_length=3, max_length=60, pattern=r"^[A-Za-z0-9_.-]+$"); password: str = Field(min_length=8, max_length=100); role: str = Field(pattern="^(cashier|waiter|kitchen)$")
+class PwIn(BaseModel): password: str = Field(min_length=8, max_length=100)
 class DayOpenIn(BaseModel): opening_cash_cents: int = Field(0, ge=0, le=10_000_000)
 class DayCloseIn(BaseModel): counted_cash_cents: int = Field(ge=0, le=10_000_000); notes: str = Field("", max_length=300); force: bool = False
 class ExpenseIn(BaseModel): description: str = Field(min_length=1, max_length=80); amount_cents: int = Field(gt=0, le=10_000_000); method: str = Field("cash", pattern="^(cash|other)$")
@@ -100,10 +112,14 @@ class TablesIn(BaseModel): count: int = Field(ge=0, le=200)
 class StatusIn(BaseModel): status: str = Field(pattern="^(new|preparing|ready|done|cancelled)$")
 class OwnerOrderIn(BaseModel):
     status: str | None = Field(None, pattern="^(new|preparing|ready|done|cancelled)$"); paid: bool | None = None
-    tip_cents: int | None = Field(None, ge=0, le=20000); payment_method: str | None = Field(None, pattern="^(cash|card_counter)$")
+    tip_cents: int | None = Field(None, ge=0, le=100_000_000); payment_method: str | None = Field(None, pattern="^(cash|card_counter)$")
 
 PROD = os.getenv("ENV") == "production"
 app = FastAPI(title="StarOps", docs_url=None if PROD else "/docs", redoc_url=None, openapi_url=None if PROD else "/openapi.json")
+@app.exception_handler(RecursionError)
+async def _too_deep(request, exc): return JSONResponse({"detail": "bad_request"}, status_code=400)  # JSON absurdamente anidado: error limpio, no 500
+@app.exception_handler(json.JSONDecodeError)
+async def _bad_json(request, exc): return JSONResponse({"detail": "bad_request"}, status_code=400)
 app.add_middleware(Guard)
 
 def add_group(db, r, item, name, opts, required=False, multi=False, name_en=None):
@@ -113,8 +129,12 @@ def add_group(db, r, item, name, opts, required=False, multi=False, name_en=None
 
 def seed(db):
     r = Restaurant(slug="star-kebab", name="Star Kebab", plan="demo", created_at=now()); db.add(r); db.commit(); db.refresh(r)
-    db.add(User(restaurant_id=r.id, username="owner", password_hash=hp(os.getenv("OWNER_PASSWORD", "admin123")), role="owner"))
-    db.add(User(restaurant_id=r.id, username="cocina", password_hash=hp(os.getenv("KITCHEN_PASSWORD", "cocina123")), role="kitchen"))
+    opw, kpw = os.getenv("OWNER_PASSWORD"), os.getenv("KITCHEN_PASSWORD")
+    if PROD:  # en produccion jamas una clave publica conocida (admin123 / cocina123): o la defines tu, o se genera una al azar
+        opw, kpw = opw or temp_password(), kpw or temp_password()
+        print(f"[seed] demo restaurant star-kebab -> owner: {opw}  cocina: {kpw}  (guardalas ahora; no se vuelven a mostrar)", flush=True)
+    db.add(User(restaurant_id=r.id, username="owner", password_hash=hp(opw or "admin123"), role="owner"))
+    db.add(User(restaurant_id=r.id, username="cocina", password_hash=hp(kpw or "cocina123"), role="kitchen"))
     for n in range(1, 11): db.add(DiningTable(restaurant_id=r.id, number=n))
     def cat(n, en, s): c = Category(restaurant_id=r.id, name=n, name_en=en, sort=s); db.add(c); db.commit(); db.refresh(c); return c
     def item(c, **k): i = Item(restaurant_id=r.id, category_id=c.id, **k); db.add(i); db.commit(); db.refresh(i); return i
@@ -175,7 +195,7 @@ def menu(r=Depends(rest), db=Depends(get_db)):
     os_ = db.exec(select(Option).where(Option.group_id.in_([g.id for g in gs]))).all() if gs else []
     grp = lambda i: [{"id": g.id, "name": g.name, "name_en": g.name_en, "required": g.required, "multi": g.multi, "options": [o.model_dump(exclude={"group_id"}) for o in os_ if o.group_id == g.id]} for g in gs if g.item_id == i.id]
     rt = {x[0]: (round(float(x[1]), 1), x[2]) for x in db.exec(select(Review.item_id, func.avg(Review.rating), func.count(Review.id)).where(Review.restaurant_id == r.id).group_by(Review.item_id)).all()}
-    info = {"name": r.name, "slug": r.slug, "extra_item_pct": r.extra_item_pct, "open": is_active(r), "features": billing.features(db, r), "currency": r.currency, "logo": r.logo, "timezone": r.timezone,
+    info = {"name": r.name, "slug": r.slug, "extra_item_pct": r.extra_item_pct, "open": is_active(r), "features": billing.features(db, r), "currency": r.currency, "language": r.language, "logo": r.logo, "timezone": r.timezone,
             "delivery": {"on": bool(r.delivery_on), "fee_cents": r.delivery_fee_cents, "min_cents": r.delivery_min_cents}, "reservations": bool(r.reservations_on), "paper_mm": r.paper_mm}
     return {"restaurant": info, "weekly": weekly_state(db, r), "categories": [{"id": c.id, "name": c.name, "name_en": c.name_en, "items": [{**i.model_dump(), "rating": rt.get(i.id, (0, 0))[0], "rating_n": rt.get(i.id, (0, 0))[1], "groups": grp(i)} for i in items if i.category_id == c.id]} for c in cats]}
 
@@ -227,7 +247,7 @@ def etaof(lines, r): return eta_minutes([it.prep_minutes for it, q_, _, _ in lin
 
 @app.post("/api/r/{slug}/orders", status_code=201)
 def create_order(body: OrderIn, request: Request, bg: BackgroundTasks, r=Depends(rest), db=Depends(get_db)):
-    limit(request, "order", 8); need_active(r)
+    limit(request, f"order:{r.slug}", 20); need_active(r)
     if body.request_id:  # el mismo pedido reenviado (p. ej. tras perder la conexion) no se duplica
         dup = db.exec(select(Order).where(Order.restaurant_id == r.id, Order.request_id == body.request_id)).first()
         if dup: return {"number": dup.number, "track_code": dup.track_code, "total_cents": dup.total_cents, "eta_minutes": dup.eta_minutes}
@@ -299,6 +319,7 @@ def login(body: LoginIn, request: Request, r=Depends(rest), db=Depends(get_db)):
     limit(request, "login", 20)
     u = db.exec(select(User).where(User.restaurant_id == r.id, User.username == body.username)).first()
     if u: check_lock(request, f"u:{u.id}")
+    if not u: fake_vp(body.password)  # mismo tiempo exista o no el usuario
     if not u or not vp(body.password, u.password_hash):
         if u: failed(request, f"u:{u.id}")
         raise HTTPException(401, "Usuario o contrasena incorrectos")
@@ -325,6 +346,7 @@ def central_login(body: CentralLoginIn, request: Request, db=Depends(get_db)):
     if acc and (vp(body.password, acc.password_hash) or not found): return console.account_login(db, request, acc, body.password, body.code)
     for u, _ in found: check_lock(request, f"u:{u.id}")
     ok = [(u, r) for u, r in found if vp(body.password, u.password_hash)]
+    if not found and not acc: fake_vp(body.password)
     if not ok:
         for u, _ in found: failed(request, f"u:{u.id}")
         raise HTTPException(401, "Usuario o contrasena incorrectos")
@@ -343,7 +365,8 @@ def signup(b: SignupIn, request: Request, db=Depends(get_db)):
         ag = db.exec(select(console.PlatformAccount).where(console.PlatformAccount.code == code, console.PlatformAccount.role == "agent", console.PlatformAccount.active == 1)).first()
         if not ag: raise HTTPException(422, "agent_code")
     if b.currency not in console.CURRENCIES: raise HTTPException(422, "currency")
-    r = console.new_restaurant(db, b.restaurant_name, b.email, hp(b.password), b.tables, ag.id if ag else None, b.contact_name, b.phone, b.city, b.currency, b.timezone)
+    if weak_password(b.password, b.email, b.restaurant_name): raise HTTPException(422, "weak_password")
+    r = console.new_restaurant(db, b.restaurant_name, b.email, hp(b.password), b.tables, ag.id if ag else None, b.contact_name, b.phone, b.city, b.currency, b.timezone, b.language)
     mailer.notify(b.email.strip().lower(), "We received your request / Recibimos tu solicitud", f"Hello {b.contact_name or ''},\nWe received your request for {r.name}. We will check your details and email you as soon as your account is active.\n\nThank you.")
     mailer.notify(os.getenv("ADMIN_EMAIL", console.DEFAULT_ADMIN), f"New restaurant request: {r.name}", f"{r.name}\n{b.email}\n{b.contact_name} {b.phone} {b.city}\nCurrency {b.currency}, time zone {b.timezone}\nApprove it in the software admin panel.")
     return {"slug": r.slug, "status": r.status}  # sin sesion: primero lo aprueba el admin del software
@@ -392,6 +415,7 @@ def staff_list(r=Depends(owner), db=Depends(get_db)):
     return [{"id": u.id, "username": u.username, "role": u.role} for u in db.exec(select(User).where(User.restaurant_id == r.id).order_by(User.id))]
 @app.post("/api/r/{slug}/owner/staff", status_code=201)
 def staff_add(b: StaffIn, r=Depends(owner), db=Depends(get_db)):
+    if weak_password(b.password, b.username): raise HTTPException(422, "weak_password")
     if db.exec(select(User).where(User.restaurant_id == r.id, func.lower(User.username) == b.username.lower())).first(): raise HTTPException(409, "Ese usuario ya existe")
     team = db.exec(select(User).where(User.restaurant_id == r.id, User.role != "owner")).all()
     if b.role in ("cashier", "waiter"): need_feat(db, r, "team_roles")
@@ -409,7 +433,9 @@ def staff_del(uid: int, r=Depends(owner), db=Depends(get_db)):
     db.delete(u); db.commit(); return {"ok": True}
 @app.post("/api/r/{slug}/owner/staff/{uid}/password")
 def staff_pw(uid: int, b: PwIn, r=Depends(owner), db=Depends(get_db)):
-    u = own_user(db, r, uid); u.password_hash = hp(b.password); db.add(u); db.commit(); return {"ok": True}
+    u = own_user(db, r, uid)
+    if weak_password(b.password, u.username): raise HTTPException(422, "weak_password")
+    u.password_hash = hp(b.password); db.add(u); db.commit(); return {"ok": True}
 
 def day_report(db, r, start, end=None):
     end = end or now()
@@ -427,7 +453,7 @@ def day_report(db, r, start, end=None):
             "expenses_cents": sum(e.amount_cents for e in ex), "expenses_cash_cents": sum(e.amount_cents for e in ex if e.method == "cash"), "net_cents": cash + card - sum(e.amount_cents for e in ex), "top": top.most_common(5)}
 def day_snapshot(db, r, day, end=None):
     end = end or day.closed_at or now(); rep = day_report(db, r, day.opened_at, end); expected = day.opening_cash_cents + rep["cash_cents"] - rep["expenses_cash_cents"]
-    return {"restaurant": {"name": r.name}, "currency": r.currency, "opened_at": day.opened_at.isoformat(), "closed_at": end.isoformat(), "opening_cash_cents": day.opening_cash_cents, "expected_cash_cents": expected,
+    return {"restaurant": {"name": r.name}, "currency": r.currency, "language": r.language, "opened_at": day.opened_at.isoformat(), "closed_at": end.isoformat(), "opening_cash_cents": day.opening_cash_cents, "expected_cash_cents": expected,
             "counted_cash_cents": day.counted_cash_cents, "difference_cents": None if day.counted_cash_cents is None else day.counted_cash_cents - expected, "notes": day.notes, **rep}
 @app.get("/api/r/{slug}/owner/report")
 def report(r=Depends(owner), db=Depends(get_db)):
@@ -500,7 +526,7 @@ def day_pdf(d, lang):
 def day_pdf_route(code: str, lang: str = "es", dl: int = 0, r=Depends(rest), db=Depends(get_db)):
     d, j = day_by_code(r, code, db); return Response(day_pdf(j, "en" if lang == "en" else "es"), media_type="application/pdf", headers={"Content-Disposition": f'{"attachment" if dl else "inline"}; filename="cierre-{j["closed_at"][:10]}.pdf"'})
 @app.get("/r/{slug}/day/{code}")
-def page_day(slug: str, code: str): return FileResponse(ROOT / "static/dayreport.html")
+def page_day(request: Request, slug: str, code: str): return page(request, "dayreport.html", slug)
 def send_mail(to, subject, body, pdf, fname, subtype="pdf"):
     if not mailer.configured(): raise HTTPException(503, "Correo no configurado")
     try: mailer.send(to, subject, body, pdf, fname, subtype)
@@ -515,7 +541,7 @@ def day_email(did: int, b: EmailIn, request: Request, r=Depends(owner), db=Depen
 
 @app.post("/api/r/{slug}/alerts", status_code=201)
 def alert_create(b: AlertIn, request: Request, bg: BackgroundTasks, r=Depends(rest), db=Depends(get_db)):
-    limit(request, "alert", 6); need_active(r); need_feat(db, r, "table_alerts")
+    limit(request, f"alert:{r.slug}", 15); need_active(r); need_feat(db, r, "table_alerts")
     if not b.table_no.isdigit() or not db.exec(select(DiningTable).where(DiningTable.restaurant_id == r.id, DiningTable.number == int(b.table_no))).first(): raise HTTPException(422, "Mesa no valida")
     a = db.exec(select(TableAlert).where(TableAlert.restaurant_id == r.id, TableAlert.table_no == b.table_no, TableAlert.resolved_at == None)).first()  # noqa: E711
     if not a: a = TableAlert(restaurant_id=r.id, table_no=b.table_no, reason=b.reason); db.add(a); db.commit(); db.refresh(a); bg.add_task(hub.pub, f"k:{r.id}")
@@ -555,7 +581,7 @@ def owner_order_update(oid: int, b: OwnerOrderIn, bg: BackgroundTasks, r=Depends
 def receipt_data(r, code, db):
     o = db.exec(select(Order).where(Order.restaurant_id == r.id, Order.track_code == code)).first()
     if not o: raise HTTPException(404, "Recibo no encontrado")
-    d = pack(o, db.exec(select(OrderLine).where(OrderLine.order_id == o.id)).all()); d.pop("id"); d["restaurant"] = {"name": r.name, "legal_name": r.legal_name, "nif": r.nif, "address": r.address, "currency": r.currency, "logo": r.logo}; d.pop("request_id", None)
+    d = pack(o, db.exec(select(OrderLine).where(OrderLine.order_id == o.id)).all()); d.pop("id"); d["restaurant"] = {"name": r.name, "legal_name": r.legal_name, "nif": r.nif, "address": r.address, "currency": r.currency, "language": r.language, "logo": r.logo}; d.pop("request_id", None)
     inv = db.exec(select(Invoice).where(Invoice.restaurant_id == r.id, Invoice.order_id == o.id, Invoice.kind == "F2").order_by(Invoice.id.desc())).first()
     if inv:
         rc = db.exec(select(Invoice).where(Invoice.rectifies_id == inv.id)).first()
@@ -596,7 +622,7 @@ def receipt_pdf_route(code: str, lang: str = "es", dl: int = 0, r=Depends(rest),
     d = receipt_data(r, code, db); h = {"Content-Disposition": f'{"attachment" if dl else "inline"}; filename="recibo-{d["number"]}.pdf"'}
     return Response(receipt_pdf(d, "en" if lang == "en" else "es"), media_type="application/pdf", headers=h)
 @app.get("/r/{slug}/receipt/{code}")
-def page_receipt(slug: str, code: str): return FileResponse(ROOT / "static/receipt.html")
+def page_receipt(request: Request, slug: str, code: str): return page(request, "receipt.html", slug)
 @app.post("/api/r/{slug}/owner/categories", status_code=201)
 def add_cat(b: CatIn, r=Depends(owner), db=Depends(get_db)):
     c = Category(restaurant_id=r.id, **b.model_dump()); db.add(c); db.commit(); return {"id": c.id}
@@ -657,6 +683,7 @@ class MyPwIn(BaseModel): password: str = Field(max_length=100); new: str = Field
 def my_password(b: MyPwIn, request: Request, ru=Depends(me_dep), db=Depends(get_db)):
     r, u = ru; check_lock(request, f"u:{u.id}")
     if not vp(b.password, u.password_hash): failed(request, f"u:{u.id}"); raise HTTPException(422, "Contrasena actual incorrecta")
+    if u.role == "owner" and weak_password(b.new, u.username): raise HTTPException(422, "weak_password")
     u.password_hash = hp(b.new); db.add(u); db.commit(); db.refresh(u); console.sync_owner(db, u); return {"token": make_token(r, u)}
 @app.get("/api/r/{slug}/owner/proofs")
 def proofs_list(r=Depends(owner), db=Depends(get_db)):
@@ -668,13 +695,18 @@ def proofs_add(request: Request, r=Depends(owner), data: bytes = Depends(console
 
 async def ws_loop(ws, key):
     if len(hub.t.get(key, ())) >= 200: return await ws.close(code=1013)
-    await ws.accept(); hub.t[key].add(ws)
+    if ws.application_state != WebSocketState.CONNECTED: await ws.accept()  # (el de cocina ya se acepto para leer el token)
+    hub.t[key].add(ws)
     try:
         while True: await ws.receive_text()
     except (WebSocketDisconnect, RuntimeError): pass
     finally: hub.t[key].discard(ws)
 @app.websocket("/ws/r/{slug}/kitchen")
-async def ws_kitchen(ws: WebSocket, slug: str, token: str = ""):
+async def ws_kitchen(ws: WebSocket, slug: str):
+    await ws.accept()
+    try: token = await asyncio.wait_for(ws.receive_text(), 8)  # primer mensaje = token
+    except Exception: return await ws.close(code=1008)
+    if len(token) > 2000: return await ws.close(code=1008)
     with Session(engine) as db:
         r = db.exec(select(Restaurant).where(Restaurant.slug == slug)).first()
         u = token_user(token, r, db) if r else None
@@ -689,7 +721,7 @@ def base(req: Request):
     if os.getenv("TRUST_PROXY"): return f'{req.headers.get("x-forwarded-proto", req.url.scheme)}://{req.headers.get("x-forwarded-host", req.headers.get("host"))}'
     return str(req.base_url).rstrip("/")
 def qr_svg(url):
-    b = io.BytesIO(); segno.make(url, error="q").save(b, kind="svg", scale=10, border=2, dark="#170f2b", xmldecl=False)
+    b = io.BytesIO(); segno.make(url, error="q").save(b, kind="svg", scale=10, border=2, dark="#170f2b", light="#ffffff", xmldecl=False)
     return Response(b.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=300"})
 @app.get("/r/{slug}/qr/menu.svg")
 def qr_menu(slug: str, request: Request, r=Depends(rest)): return qr_svg(f"{base(request)}/r/{r.slug}")
@@ -698,7 +730,7 @@ def qr_table(n: int, request: Request, r=Depends(rest), db=Depends(get_db)):
     if not db.exec(select(DiningTable).where(DiningTable.restaurant_id == r.id, DiningTable.number == n)).first(): raise HTTPException(404)
     return qr_svg(f"{base(request)}/r/{r.slug}/t/{n}")
 @app.get("/r/{slug}/t/{n:int}")
-def page_table(slug: str, n: int): return FileResponse(ROOT / "static/index.html")
+def page_table(request: Request, slug: str, n: int): return page(request, "index.html", slug)
 
 
 # ---------------- facturacion ----------------
@@ -759,7 +791,7 @@ def me(ru=Depends(me_dep)): r, u = ru; return {"username": u.username, "role": u
 def twofa_setup(ru=Depends(me_dep), db=Depends(get_db)):
     r, u = ru
     if u.totp_enabled: raise HTTPException(409, "Ya activado")
-    u.totp_secret = twofa.new_secret(); db.add(u); db.commit(); link = twofa.uri(u.totp_secret, f"{u.username}@{r.slug}"); b = io.BytesIO(); segno.make(link, error="m").save(b, kind="svg", scale=5, border=2, xmldecl=False)
+    u.totp_secret = twofa.new_secret(); db.add(u); db.commit(); link = twofa.uri(u.totp_secret, f"{u.username}@{r.slug}"); b = io.BytesIO(); segno.make(link, error="m").save(b, kind="svg", scale=6, border=4, xmldecl=False, dark="#000000", light="#ffffff")
     return {"secret": u.totp_secret, "uri": link, "qr_svg": b.getvalue().decode()}
 @app.post("/api/r/{slug}/me/2fa/enable")
 def twofa_enable(b: CodeIn, ru=Depends(me_dep), db=Depends(get_db)):
@@ -802,7 +834,7 @@ def public_plans(db=Depends(get_db)):
     cur = console.billing_currency(db)
     return [{**plan_dict(p), "currency": cur} for p in db.exec(select(Plan).where(Plan.active == 1, Plan.public == 1).order_by(Plan.sort, Plan.id)).all()]
 @app.get("/pricing")
-def page_pricing(): return FileResponse(ROOT / "static/pricing.html")
+def page_pricing(request: Request): return page(request, "pricing.html")
 
 @app.get("/api/r/{slug}/owner/subscription")
 def subscription(r=Depends(owner), db=Depends(get_db)):
@@ -850,27 +882,30 @@ async def stripe_webhook(request: Request, db=Depends(get_db)):
     if not billing.verify_stripe(payload, request.headers.get("stripe-signature", ""), secret): raise HTTPException(400, "firma invalida")
     return {"ok": True, "result": billing.handle_stripe_event(db, json.loads(payload))}
 
+@app.get("/.well-known/security.txt")
+def security_txt(request: Request):
+    return Response(f"Contact: mailto:{os.getenv('ADMIN_EMAIL', console.DEFAULT_ADMIN)}\nPreferred-Languages: en, es, ur\nPolicy: {base(request)}/static/SECURITY.md\nExpires: {(datetime.utcnow() + timedelta(days=365)).strftime('%Y-%m-%dT00:00:00Z')}\n", media_type="text/plain")
 @app.get("/sw.js")
 def service_worker(): return FileResponse(ROOT / "static/sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 @app.get("/platform")
-def page_platform(): return FileResponse(ROOT / "static/platform.html")
+def page_platform(request: Request): return page(request, "platform.html")
 @app.get("/agent")
-def page_agent(): return FileResponse(ROOT / "static/agent.html")
+def page_agent(request: Request): return page(request, "agent.html")
 
 @app.get("/")
-def home(): return FileResponse(ROOT / "static/home.html")
+def home(request: Request): return page(request, "home.html")
 @app.get("/r/{slug}")
-def page_menu(slug: str): return FileResponse(ROOT / "static/index.html")
+def page_menu(request: Request, slug: str): return page(request, "index.html", slug)
 @app.get("/r/{slug}/kitchen")
-def page_kitchen(slug: str): return FileResponse(ROOT / "static/kitchen.html")
+def page_kitchen(request: Request, slug: str): return page(request, "kitchen.html", slug)
 @app.get("/r/{slug}/admin")
-def page_admin(slug: str): return FileResponse(ROOT / "static/admin.html")
+def page_admin(request: Request, slug: str): return page(request, "admin.html", slug)
 @app.get("/signup")
-def page_signup(): return FileResponse(ROOT / "static/signup.html")
+def page_signup(request: Request): return page(request, "signup.html")
 @app.get("/r/{slug}/waiter")
-def page_waiter(slug: str): return FileResponse(ROOT / "static/waiter.html")
+def page_waiter(request: Request, slug: str): return page(request, "waiter.html", slug)
 @app.get("/r/{slug}/ticket")
-def page_ticket(slug: str): return FileResponse(ROOT / "static/ticket.html")
+def page_ticket(request: Request, slug: str): return page(request, "ticket.html", slug)
 console.send_mail = lambda *a: send_mail(*a)
 app.include_router(console.router)
 from . import extras  # noqa: E402  (usa las dependencias definidas arriba)
