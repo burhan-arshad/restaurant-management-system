@@ -55,7 +55,6 @@ document.addEventListener("click", async e => {
 });
 function extraShow(t, role) {
   if (t == "set" && role == "owner") profileCard();
-  if (t == "menu" && role == "owner") bulkCard();
   if (t == "res") loadRes(); if (t == "rev" && role == "owner") loadRev(); if (t == "br" && role == "owner") loadBr();
 }
 /* ---- datos del restaurante */
@@ -76,12 +75,6 @@ async function profileCard() {
     e.preventDefault(); const f = e.target, c = v => Math.round(parseFloat(v || 0) * 100) || 0;
     try { await oapi("/owner/profile", { method: "PUT", body: { name: f.name.value, language: f.language.value, currency: f.currency.value, timezone: f.timezone.value, delivery_on: f.delivery_on.checked, delivery_fee_cents: c(f.fee.value), delivery_min_cents: c(f.min.value), reservations_on: f.reservations_on.checked, paper_mm: +f.paper_mm.value } }); alert(tr("prSaved")); useLang(f.language.value) || location.reload() } catch (x) { alert(tr("aBad")) }
   }
-}
-function bulkCard() {
-  if (document.getElementById("bulkc")) return; const host = document.createElement("div"); host.className = "card"; host.id = "bulkc"; host.style.margin = "18px 0";
-  host.innerHTML = `<h3>${tr("bulkH")}</h3><p class="mut" style="font-size:.82rem;margin:6px 0">${tr("bulkHelp")}</p><form id="bulkf" style="display:grid;gap:10px"><textarea name="t" rows="6" placeholder="Burgers; Cheese burger; 7.50; With fries" required></textarea><button class="btn">${tr("bulkB")}</button></form>`;
-  document.querySelector('[data-tab="menu"]').append(host);
-  document.getElementById("bulkf").onsubmit = async e => { e.preventDefault(); try { const r = await oapi("/owner/items/bulk", { method: "POST", body: { text: e.target.t.value } }); alert(fillN(tr("bulkDone"), { n: r.created, s: r.skipped })); e.target.reset(); loadMenu() } catch (x) { alert(tr("aBad")) } }
 }
 /* ---- reservas */
 async function loadRes() {

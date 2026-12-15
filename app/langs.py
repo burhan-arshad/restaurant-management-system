@@ -167,7 +167,7 @@ def localize(db, r, lang, out):
     return out
 
 # ------------------------------------------------------------ admin: claves Gemini y modelo
-class KeyIn(BaseModel): label: str = Field("", max_length=40); key: str = Field(pattern=r"^[A-Za-z0-9_\-]{20,100}$"); daily_limit: int = Field(0, ge=0, le=1_000_000)
+class KeyIn(BaseModel): label: str = Field("", max_length=40); key: str = Field(min_length=20, max_length=300, pattern=r"^[^\s]+$"); daily_limit: int = Field(0, ge=0, le=1_000_000)
 class KeyPatch(BaseModel): label: str | None = Field(None, max_length=40); enabled: bool | None = None; daily_limit: int | None = Field(None, ge=0, le=1_000_000); clear_pause: bool = False
 class ModelsIn(BaseModel): primary: str = Field(pattern=r"^[a-z0-9][a-z0-9.\-]{2,59}$"); fallback: str = Field("", pattern=r"^([a-z0-9][a-z0-9.\-]{2,59})?$")
 def key_dict(k):

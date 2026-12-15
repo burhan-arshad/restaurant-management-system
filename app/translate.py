@@ -63,6 +63,22 @@ def _gemini(texts, target, source):
             aikeys.record(kid); return out
     raise RuntimeError(last)
 
+def gemini_json(prompt):
+    """Pide a Gemini una respuesta JSON (objeto) usando la reserva de claves. Lanza RuntimeError si no hay clave o falla."""
+    from . import aikeys
+    last = "no Gemini key available"
+    for model in [m for m in aikeys.models() if m]:
+        for kid, sec in aikeys.candidates():
+            try: r = _gemini_post(sec, model, prompt)
+            except httpx.HTTPError as e: last = "network: " + str(e)[:80]; continue
+            if r.status_code == 404: last = f"model {model} not available"; break
+            if r.status_code >= 400: aikeys.record(kid, r.status_code, r.text); last = f"{r.status_code} from Gemini"; continue
+            try:
+                t = "".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"]); out = json.loads(re.search(r"\{.*\}", t, re.S).group(0))
+            except Exception: aikeys.record(kid, 502, "unreadable answer"); last = "unreadable answer"; continue
+            aikeys.record(kid); return out
+    raise RuntimeError(last)
+
 def _deepl(texts, target, source):
     k = os.environ["DEEPL_API_KEY"]; host = "api-free.deepl.com" if k.endswith(":fx") else "api.deepl.com"
     tl = {"pt": "PT-PT", "zh": "ZH", "en": "EN-GB"}.get(target, target.upper())

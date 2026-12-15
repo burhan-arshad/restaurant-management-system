@@ -738,6 +738,10 @@ def qr_menu(slug: str, request: Request, r=Depends(rest)): return qr_svg(f"{base
 def qr_table(n: int, request: Request, r=Depends(rest), db=Depends(get_db)):
     if not db.exec(select(DiningTable).where(DiningTable.restaurant_id == r.id, DiningTable.number == n)).first(): raise HTTPException(404)
     return qr_svg(f"{base(request)}/r/{r.slug}/t/{n}")
+@app.get("/r/{slug}/qr/weekly.svg")
+def qr_weekly(slug: str, request: Request, r=Depends(rest)): return qr_svg(f"{base(request)}/r/{r.slug}/weekly")
+@app.get("/r/{slug}/weekly")
+def page_weekly(request: Request, slug: str): return page(request, "index.html", slug)   # solo el menu semanal (la pagina decide por la URL)
 @app.get("/r/{slug}/t/{n:int}")
 def page_table(request: Request, slug: str, n: int): return page(request, "index.html", slug)
 

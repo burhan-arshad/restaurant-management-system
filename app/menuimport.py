@@ -1,11 +1,11 @@
 """Importar / exportar la carta en CSV (o ZIP con el CSV + las fotos). Una fila = un plato; si ya existe (misma categoria + nombre) se actualiza."""
-import csv, io, ipaddress, re, socket, time, zipfile
+import csv, io, ipaddress, re, socket, time, unicodedata, zipfile
 from urllib.parse import urlparse, urljoin
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from sqlmodel import select
-from . import console, storage, langs
+from . import console, storage, langs, aikeys, translate as T
 from .db import get_db
 from .models import Category, Item, OptionGroup, Option
 from .security import limit
@@ -13,7 +13,7 @@ from .main import owner
 
 router = APIRouter()
 COLS = ["category", "name", "description", "price", "prep_minutes", "available", "allergens", "size_cm", "image", "options"]
-ALIAS = {"category": ["categoria", "categoría", "section", "group"], "name": ["nombre", "dish", "item", "plato"], "description": ["descripcion", "descripción", "desc"], "price": ["precio", "cost"],
+ALIAS = {"category": ["categoria", "categoría", "section", "group"], "name": ["nombre", "dish", "item", "plato"], "description": ["descripcion", "descripción", "desc", "details", "ingredients"], "price": ["precio", "cost"],
          "prep_minutes": ["prep", "prep_min", "minutes", "minutos", "time"], "available": ["disponible", "active", "in_stock"], "allergens": ["alergenos", "alérgenos", "allergen"],
          "size_cm": ["size", "cm", "tamano", "tamaño"], "image": ["photo", "picture", "imagen", "foto", "image_url", "photo_url"], "options": ["extras", "opciones", "modifiers"]}
 MAX_ROWS, MAX_CSV, MAX_ZIP_FILES, MAX_UNZIPPED = 500, 2 * 1024 * 1024, 300, 40 * 1024 * 1024
@@ -68,6 +68,42 @@ def options_text(db, item):
         out.append(f"{g.name}{fl}: " + "; ".join(f"{o.name}:{o.price_cents / 100:.2f}" if o.price_cents else o.name for o in os_))
     return " | ".join(out)
 
+def _key(s):
+    s = unicodedata.normalize("NFKD", (s or "").lower()); s = "".join(c for c in s if not unicodedata.combining(c))
+    s = re.sub(r"\.(jpe?g|png|webp)$", "", s); s = re.sub(r"[_\-.]+", " ", s); s = re.sub(r"\(\d+\)|\b\d+$", " ", s)
+    return " ".join(re.findall(r"[^\W_]+", s))
+def match_score(fname, dish):
+    a, b = _key(fname), _key(dish)
+    if not a or not b: return 0
+    if a == b: return 1
+    ta, tb = set(a.split()), set(b.split()); j = len(ta & tb) / len(ta | tb)
+    return max(j, 0.8 if min(len(a), len(b)) >= 4 and (a in b or b in a) else 0)
+def match_dish(fname, items):
+    best = max(((match_score(fname, i.name), -len(i.name), i) for i in items), key=lambda x: x[:2], default=None)
+    return best[2] if best and best[0] >= 0.6 else None
+
+AI_PROMPT = """You map the columns of a restaurant-menu spreadsheet to fixed fields. Rows (JSON array of arrays, row 0 first; columns are numbered from 0):
+%s
+
+Fields: category, name (dish name), description, price (one number per dish), prep_minutes, available (yes/no), allergens, size_cm, image (a picture URL or picture file name), options (extras/modifiers).
+Return ONLY a JSON object: {"header_row": <0-based index of the header row, or -1 if there is none>, "map": {"<field>": <column index>}}.
+Use each column for at most one field and omit fields that do not exist. If there are several price columns (e.g. sizes), use the first/lowest one."""
+FIELDS = set(COLS)
+def ai_mapping(rows):
+    """Gemini mira SOLO la cabecera y unas pocas filas (nunca todo el archivo) y dice que columna es cada cosa."""
+    sample = [[(c or "")[:80] for c in row[:30]] for row in rows[:8]]
+    out = T.gemini_json(AI_PROMPT % __import__("json").dumps(sample, ensure_ascii=False)); width = max((len(x) for x in rows[:8]), default=0)
+    hr = out.get("header_row", -1); hr = hr if isinstance(hr, int) and -1 <= hr < 8 else -1
+    m = {k: v for k, v in (out.get("map") or {}).items() if k in FIELDS and isinstance(v, int) and 0 <= v < width}
+    if len(set(m.values())) != len(m): raise ValueError("ambiguous columns")
+    return hr, m
+def guess_image_col(rows, used):
+    for ci in range(max((len(x) for x in rows), default=0)):
+        if ci in used: continue
+        vals = [x[ci].strip() for x in rows if ci < len(x) and x[ci].strip()]
+        if vals and sum(bool(re.match(r"^https?://\S+\.(jpe?g|png|webp)(\?\S*)?$", v, re.I)) for v in vals) >= max(1, len(vals) // 2): return ci
+    return None
+
 def read_upload(data):
     """-> (texto del csv, {nombre_minuscula: bytes} de las fotos del zip)"""
     files = {}
@@ -112,17 +148,28 @@ def fetch_image(url):
             return buf
     raise ValueError("too many redirects")
 
-def run(db, r, text, files, preview):
-    rd = csv.reader(io.StringIO(text), delimiter=(lambda s: max(",;\t", key=s.count))(text.split("\n", 1)[0]))
-    try: head = next(rd)
-    except StopIteration: raise HTTPException(422, "The file is empty")
-    hm = _norm_headers(head); cols = {hm[h]: i for i, h in enumerate(head) if h in hm}
-    if "name" not in cols or "price" not in cols: raise HTTPException(422, "The first row must have the column names. Required: name, price (and category). Download the template.")
-    rows = [x for x in rd if any(c.strip() for c in x)]
+def run(db, r, text, files, preview, smart=False):
+    allrows = list(csv.reader(io.StringIO(text), delimiter=(lambda s: max(",;\t", key=s.count))(text.split("\n", 1)[0])))
+    if not allrows: raise HTTPException(422, "The file is empty")
+    head = allrows[0]; hm = _norm_headers(head); cols = {hm[h]: i for i, h in enumerate(head) if h in hm}; used_ai = False; skip = 1
+    if "name" not in cols or "price" not in cols or smart:      # otro formato (por ejemplo, un CSV hecho por un chatbot): Gemini detecta las columnas
+        if not aikeys.available() and ("name" not in cols or "price" not in cols):
+            raise HTTPException(422, "Columns not recognised. Use the template, or ask the admin to add a Gemini key so any format can be read.")
+        try: hr, cm = ai_mapping(allrows); used_ai = True
+        except (RuntimeError, ValueError, TypeError, AttributeError) as e:
+            if "name" not in cols or "price" not in cols: raise HTTPException(503, "Could not read the columns automatically (" + str(e)[:80] + "). Try again in a minute, or use the template.")
+        else:
+            if "name" in cm and "price" in cm: cols = cm; skip = hr + 1
+            elif "name" not in cols or "price" not in cols: raise HTTPException(422, "Could not find the dish name and price columns. Use the template.")
+    if "image" not in cols:
+        gi = guess_image_col(allrows[skip:], set(cols.values()))
+        if gi is not None: cols["image"] = gi
+    rows = [x for x in allrows[skip:] if any(c.strip() for c in x)]
     if len(rows) > MAX_ROWS: raise HTTPException(413, f"Too many dishes in one file (max {MAX_ROWS})")
+    labels = {f: (head[i] if i < len(head) and skip else f"column {i + 1}") for f, i in cols.items()}
     cats = {c.name.lower(): c for c in db.exec(select(Category).where(Category.restaurant_id == r.id)).all()}
     items = {(i.category_id, i.name.lower()): i for i in db.exec(select(Item).where(Item.restaurant_id == r.id)).all()}
-    res = {"preview": preview, "created": 0, "updated": 0, "images": 0, "errors": [], "warnings": []}; t0 = time.time(); seen = set()
+    res = {"preview": preview, "created": 0, "updated": 0, "images": 0, "errors": [], "warnings": [], "ai": used_ai, "mapping": labels}; t0 = time.time(); seen = set()
     for n, row in enumerate(rows, start=2):
         g = lambda k: _clean(row[cols[k]]) if k in cols and cols[k] < len(row) else ""
         try:
@@ -141,6 +188,8 @@ def run(db, r, text, files, preview):
             if len(al) > 80 or BAD.search(al): raise ValueError("allergens: max 80 letters, no < > \" ' & `")
             opts = parse_options(g("options")) if g("options") else None
             img = g("image"); data = None
+            if not img and files:
+                hit = max(files, key=lambda fn: match_score(fn, name)); img = hit if match_score(hit, name) >= 0.6 else ""
         except (ValueError, OverflowError) as e: res["errors"].append({"row": n, "name": row[cols["name"]][:40] if cols["name"] < len(row) else "", "error": str(e)}); continue
         seen.add((cat.lower(), name.lower()))
         if img and not preview:
@@ -202,8 +251,16 @@ def export(request: Request, r=Depends(owner), db=Depends(get_db)):
             rows.append([c.name, i.name, i.description, f"{i.price_cents / 100:.2f}", i.prep_minutes, "yes" if i.available else "no", i.allergens, i.size_cm or "", (base + i.image) if i.image else "", options_text(db, i)])
     return attach(csv_bytes(rows), "menu.csv")
 @router.post("/api/r/{slug}/owner/menu/import")
-def import_menu(request: Request, preview: int = 0, r=Depends(owner), data: bytes = Depends(console.body_bytes), db=Depends(get_db)):
+def import_menu(request: Request, preview: int = 0, smart: int = 0, r=Depends(owner), data: bytes = Depends(console.body_bytes), db=Depends(get_db)):
     limit(request, "mimport", 30, 3600)
     if not data: raise HTTPException(422, "No file")
     text, files = read_upload(data)
-    return run(db, r, text, files, bool(preview))
+    if smart: limit(request, "mapai", 15, 86400)   # llamadas a Gemini por dia: pocas (cada una usa cuota)
+    return run(db, r, text, files, bool(preview), bool(smart))
+@router.post("/api/r/{slug}/owner/menu/photo", status_code=201)
+def import_photo(request: Request, name: str = "", r=Depends(owner), data: bytes = Depends(console.body_bytes), db=Depends(get_db)):
+    """Fotos sueltas: cada foto se asigna al plato cuyo nombre se parece al nombre del archivo (kebab-pollo.jpg -> Kebab de pollo)."""
+    limit(request, "mphoto", 600, 3600)
+    it = match_dish(name[:120], db.exec(select(Item).where(Item.restaurant_id == r.id)).all())
+    if not it: return {"dish": None}
+    old = it.image; it.image = storage.save_image(r.id, data); db.add(it); db.commit(); storage.delete_image(r.id, old); return {"dish": it.name}

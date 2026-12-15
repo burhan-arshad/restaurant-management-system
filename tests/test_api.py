@@ -487,8 +487,6 @@ def test_v13_features(monkeypatch):
         lg = c.get(f"{S}/menu").json()["restaurant"]["logo"]; assert lg and c.get(lg if lg.startswith("/") else "/" + lg).status_code in (200, 404)
         assert c.post(f"{S}/owner/items/{lah['id']}/image", content=PNG, headers={**w, "Content-Type": "image/png"}).status_code == 201
         assert c.delete(f"{S}/owner/items/{lah['id']}/image", headers=w).status_code in (200, 204)
-        # carga rapida
-        b = c.post(f"{S}/owner/items/bulk", json={"text": "Postres; Baklava; 3.50; Miel\nPostres; Kunefe; 4"}, headers=w); assert b.status_code == 201, b.text
         # sucursal: pendiente, plan branch, cambio solo cuando se aprueba
         br = c.post(f"{S}/owner/branches", json={"name": "Star Kebab Centro", "tables": 4}, headers=w); assert br.status_code == 201, br.text
         bj = br.json(); assert bj["status"] == "pending" and bj["fee_month_cents"] > 0
@@ -675,6 +673,8 @@ def test_gemini_key_pool_and_model_switching(monkeypatch):
         assert c.post("/api/platform/ai/keys", json={"key": K1}, headers=H).status_code == 409 and c.post("/api/platform/ai/keys", json={"key": "bad key!"}, headers=H).status_code == 422
         g = c.get("/api/platform/ai", headers=H).json(); assert K1 not in str(g) and K2 not in str(g) and len(g["keys"]) == 2 and g["provider"] == "gemini" and g["model"] == "gemini-flash-lite-latest"
         id1, id2 = r1.json()["id"], r2.json()["id"]
+        k3 = c.post("/api/platform/ai/keys", json={"label": "new-style", "key": "AQ.Ab8RN6" + "x" * 40}, headers=H); assert k3.status_code == 201   # las claves nuevas de Google llevan un punto
+        c.delete(f"/api/platform/ai/keys/{k3.json()['id']}", headers=H)
         from sqlmodel import Session; from app.db import engine; from app.models import AiKey
         with Session(engine) as db: assert K1 not in db.get(AiKey, id1).secret                  # cifrada en la base de datos
         # reparte: usa la menos usada; con 429 pausa esa clave y sigue con la otra
@@ -751,3 +751,32 @@ def test_csv_menu_import_export():
         # una celda que empieza por = al exportar se neutraliza
         c.post(U + "/import", content=b"category,name,price\nX,=SUM(A1),1\n", headers=w)
         assert b"'=SUM(A1)" in c.get(U + "/export.csv", headers=w).content
+
+def test_smart_csv_columns_photos_and_weekly_qr(monkeypatch):
+    import app.translate as T, app.aikeys as A, app.menuimport as MI
+    with TestClient(app) as c:
+        base = {"restaurant_name": "Smart Co", "email": "sm@l.com", "password": "Lengua-fuerte-1", "currency": "USD", "timezone": "UTC"}
+        slug = c.post("/api/signup", json=base).json()["slug"]; approve(c, slug)
+        w = {"Authorization": "Bearer " + c.post(f"/api/r/{slug}/login", json={"username": "sm@l.com", "password": "Lengua-fuerte-1"}).json()["token"]}
+        U = f"/api/r/{slug}/owner/menu"
+        chatbot = b"Sr,Dish Title,Cost (USD),Section,Pic\n1,Chicken Karahi,$14.50,Mains,https://x.test/karahi.jpg\n2,Mango Lassi,4,Drinks,\n"
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False); A.bust()
+        assert c.post(U + "/import?preview=1", content=chatbot, headers=w).status_code == 422          # sin clave Gemini y formato raro: explica que hace falta
+        monkeypatch.setenv("GEMINI_API_KEY", "k"); A.bust(); asked = []
+        monkeypatch.setattr(T, "gemini_json", lambda p: asked.append(p) or {"header_row": 0, "map": {"name": 1, "price": 2, "category": 3, "image": 4}})
+        pv = c.post(U + "/import?preview=1", content=chatbot, headers=w).json()
+        assert pv["ai"] and pv["created"] == 2 and not pv["errors"] and pv["mapping"]["name"] == "Dish Title" and "Chicken Karahi" not in asked[0].split("Rows")[0]
+        monkeypatch.setattr(MI, "fetch_image", lambda u: b"\x89PNG\r\n\x1a\n" + bytes(40))
+        r = c.post(U + "/import", content=chatbot, headers=w).json(); assert r["created"] == 2 and r["images"] == 1
+        menu = {i["name"]: i for cat in c.get(f"/api/r/{slug}/menu").json()["categories"] for i in cat["items"]}
+        assert menu["Chicken Karahi"]["price_cents"] == 1450 and menu["Chicken Karahi"]["image"] and not menu["Mango Lassi"]["image"]
+        monkeypatch.setattr(T, "gemini_json", lambda p: {"header_row": 0, "map": {"name": 99}}); assert c.post(U + "/import?preview=1", content=chatbot, headers=w).status_code in (422, 503)
+        # fotos sueltas: el nombre del archivo decide el plato
+        png = b"\x89PNG\r\n\x1a\n" + bytes(40)
+        assert c.post(U + "/photo?name=mango_lassi.png", content=png, headers=w).json()["dish"] == "Mango Lassi"
+        assert c.post(U + "/photo?name=IMG_2231.jpg", content=png, headers=w).json()["dish"] is None
+        assert c.post(U + "/photo?name=chicken-karahi (1).png", content=png, headers=w).json()["dish"] == "Chicken Karahi"
+        assert c.post(U + "/photo?name=mango.png", content=b"notanimage", headers=w).status_code in (200, 201, 422)
+        # QR del menu semanal
+        q = c.get(f"/r/{slug}/qr/weekly.svg"); assert q.status_code == 200 and b"<svg" in q.content
+        pg = c.get(f"/r/{slug}/weekly"); assert pg.status_code == 200 and "WEEKLY_ONLY" in pg.text

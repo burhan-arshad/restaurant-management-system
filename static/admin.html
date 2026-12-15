@@ -44,7 +44,7 @@
                 <div class="card imp" id="imp" style="margin-bottom:18px">
                     <h3 data-i="impH"></h3>
                     <p class="mut" style="font-size:.85rem" data-i="impHelp"></p>
-                    <div class="row"><button class="btn ghost sm" id="impT" data-i="impTpl"></button><button class="btn ghost sm" id="impX" data-i="impExp"></button><label class="btn sm"><span data-i="impPick"></span><input type="file" id="impF" accept=".csv,.zip,text/csv,application/zip" hidden></label></div>
+                    <div class="row"><button class="btn ghost sm" id="impT" data-i="impTpl"></button><button class="btn ghost sm" id="impX" data-i="impExp"></button><label class="btn sm"><span data-i="impPick"></span><input type="file" id="impF" accept=".csv,.zip,text/csv,application/zip" hidden></label><label class="btn ghost sm"><span data-i="impPhotos"></span><input type="file" id="impP" accept="image/png,image/jpeg,image/webp" multiple hidden></label></div>
                     <div id="impR"></div>
                 </div>
                 <form class="card" id="sg" style="display:grid;gap:8px;margin-bottom:18px">
@@ -218,9 +218,24 @@
             const post = pv => fetch(API + "/owner/menu/import" + (pv ? "?preview=1" : ""), { method: "POST", body: f, headers: { Authorization: "Bearer " + (localStorage.getItem("tok-" + SLUG) || "") } }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(typeof j.detail == "string" ? j.detail : tr("impErr")); return j });
             try {
                 const pv = await post(1);
-                box.innerHTML = `<p><b>${pv.created}</b> ${tr("impNew")} · <b>${pv.updated}</b> ${tr("impUpd")}${pv.errors.length ? ` · <b class="err">${pv.errors.length}</b> ${tr("impBad")}` : ""}</p>${impErr(pv.errors)}${pv.created + pv.updated ? `<button class="btn" id="impGo">${tr("impGo")}</button>` : ""}`;
+                const mp = Object.entries(pv.mapping || {}).map(([f, l]) => `${f} ← ${esc(l)}`).join(" · ");
+                box.innerHTML = (pv.ai ? `<p class="mut" style="font-size:.8rem">✨ ${tr("impAi")}: ${mp}</p>` : "") + `<p><b>${pv.created}</b> ${tr("impNew")} · <b>${pv.updated}</b> ${tr("impUpd")}${pv.errors.length ? ` · <b class="err">${pv.errors.length}</b> ${tr("impBad")}` : ""}</p>${impErr(pv.errors)}${pv.created + pv.updated ? `<button class="btn" id="impGo">${tr("impGo")}</button>` : ""}`;
                 const go = $("#impGo"); if (go) go.onclick = async () => { go.disabled = true; go.textContent = "…"; try { const r = await post(0); box.innerHTML = `<p class="ok">✓ <b>${r.created}</b> ${tr("impNew")} · <b>${r.updated}</b> ${tr("impUpd")} · <b>${r.images}</b> ${tr("impImg")}</p>${impErr(r.warnings)}${impErr(r.errors)}`; loadMenu() } catch (x) { box.innerHTML = `<p class="err">${esc(x.message)}</p>` } }
             } catch (x) { box.innerHTML = `<p class="err">${esc(x.message)}</p>` }
+        };
+        /* fotos sueltas: se reducen en el movil (max 1280 px, <1 MB) y se asignan al plato por el nombre del archivo */
+        async function shrink(f) {
+            if (f.size < 900 * 1024 && /^image\/(jpeg|png|webp)$/.test(f.type)) return f;
+            const bm = await createImageBitmap(f), k = Math.min(1, 1280 / Math.max(bm.width, bm.height)), cv = document.createElement("canvas"); cv.width = Math.round(bm.width * k); cv.height = Math.round(bm.height * k); cv.getContext("2d").drawImage(bm, 0, 0, cv.width, cv.height);
+            for (const q of [.85, .7, .55, .4]) { const b = await new Promise(ok => cv.toBlob(ok, "image/jpeg", q)); if (b && b.size < 950 * 1024) return b } return null
+        }
+        $("#impP").onchange = async e => {
+            const fs = [...e.target.files]; e.target.value = ""; if (!fs.length) return; const box = $("#impR"); let ok = 0; const miss = [];
+            for (let n = 0; n < fs.length; n++) {
+                box.innerHTML = `<p class="mut">${tr("impCheck")} ${n + 1}/${fs.length}</p>`;
+                try { const b = await shrink(fs[n]); if (!b) throw 0; const r = await fetch(API + "/owner/menu/photo?name=" + encodeURIComponent(fs[n].name), { method: "POST", body: b, headers: { Authorization: "Bearer " + (localStorage.getItem("tok-" + SLUG) || "") } }); const j = await r.json().catch(() => ({})); if (r.ok && j.dish) ok++; else miss.push(fs[n].name) } catch (x) { miss.push(fs[n].name) }
+            }
+            box.innerHTML = `<p class="ok">✓ <b>${ok}</b> / ${fs.length} ${tr("impPhOk")}</p>` + (miss.length ? `<p class="mut" style="font-size:.8rem">${tr("impPhMiss")}: ${miss.map(esc).join(", ")}</p>` : ""); loadMenu()
         };
         async function loadMenu() {
             const m = await api("/menu"); RN = m.restaurant.name; $("#sg").p.value = m.restaurant.extra_item_pct; $("#rn").textContent = RN; ITEMS = {}; m.categories.forEach(c => c.items.forEach(i => ITEMS[i.id] = i)); ST.i = Object.keys(ITEMS).length; ob();
@@ -335,7 +350,7 @@
         function drawWeekly() {
             if (!WK.available) { $("#wkb").innerHTML = `<p class="mut">${tr("wkNA")}</p>`; return }
             const opts = Object.values(ITEMS).map(i => `<option value="${i.id}">${esc(lname(i, "name"))}</option>`).join("");
-            $("#wkb").innerHTML = `<p class="mut" style="font-size:.85rem;margin-bottom:10px">${tr("wkHelp")}</p><label class="tg" style="margin-bottom:12px"><input type="checkbox" id="wkon" ${WK.enabled ? "checked" : ""}> <span>${tr("wkOn")}</span></label>` + WK.days.map((d, i) => `<div class="card" style="margin-bottom:10px"><b>${dayN(i)}</b><div class="pills" style="margin:8px 0">${d.map(id => ITEMS[id] ? `<span>${esc(lname(ITEMS[id], "name"))} <a data-wr="${i},${id}" style="cursor:pointer;margin-left:4px">✕</a></span>` : "").join("") || `<span class="mut" style="background:none;padding:0">${tr("wkEmpty")}</span>`}</div><div class="row"><select id="wks${i}" style="flex:1">${opts}</select><button type="button" class="btn ghost sm" data-wa="${i}">${tr("wkAdd")}</button><button type="button" class="btn ghost sm" data-wc="${i}">${tr("wkCopy")}</button></div></div>`).join("") + `<button class="btn" id="wksv" style="width:100%">${tr("wkSave")}</button>`
+            $("#wkb").innerHTML = `<p class="mut" style="font-size:.85rem;margin-bottom:10px">${tr("wkHelp")}</p><div class="card" style="margin-bottom:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap"><img src="/r/${SLUG}/qr/weekly.svg" alt="QR" width="110" height="110" style="background:#fff;border-radius:8px"><div style="flex:1 1 180px"><b>${tr("wkQrH")}</b><p class="mut" style="font-size:.82rem;margin:4px 0 8px">${tr("wkQrHelp")}</p><a class="btn ghost sm" href="/r/${SLUG}/qr/weekly.svg" download="weekly-menu-qr.svg">${tr("wkQrDl")}</a> <a class="btn ghost sm" href="/r/${SLUG}/weekly" target="_blank" rel="noopener">${tr("wkQrOpen")}</a></div></div><label class="tg" style="margin-bottom:12px"><input type="checkbox" id="wkon" ${WK.enabled ? "checked" : ""}> <span>${tr("wkOn")}</span></label>` + WK.days.map((d, i) => `<div class="card" style="margin-bottom:10px"><b>${dayN(i)}</b><div class="pills" style="margin:8px 0">${d.map(id => ITEMS[id] ? `<span>${esc(lname(ITEMS[id], "name"))} <a data-wr="${i},${id}" style="cursor:pointer;margin-left:4px">✕</a></span>` : "").join("") || `<span class="mut" style="background:none;padding:0">${tr("wkEmpty")}</span>`}</div><div class="row"><select id="wks${i}" style="flex:1">${opts}</select><button type="button" class="btn ghost sm" data-wa="${i}">${tr("wkAdd")}</button><button type="button" class="btn ghost sm" data-wc="${i}">${tr("wkCopy")}</button></div></div>`).join("") + `<button class="btn" id="wksv" style="width:100%">${tr("wkSave")}</button>`
         }
         $("#wkb").addEventListener("click", async e => { const t = e.target; if (t.dataset.wr) { const [i, id] = t.dataset.wr.split(",").map(Number); WK.days[i] = WK.days[i].filter(x => x != id); drawWeekly() } else if (t.dataset.wa != null) { const i = +t.dataset.wa, id = +$("#wks" + i).value; if (id && !WK.days[i].includes(id)) WK.days[i].push(id); drawWeekly() } else if (t.dataset.wc != null) { const src = WK.days[+t.dataset.wc]; WK.days = WK.days.map(() => [...src]); drawWeekly() } else if (t.id == "wksv") { try { await api("/owner/weekly", { method: "PUT", body: { enabled: $("#wkon").checked, days: WK.days } }, 1); WK.enabled = $("#wkon").checked; alert(tr("saved")) } catch (x) { alert(x.status == 402 ? tr("wkNA") : tr("err")) } } });
         $("#wkb").addEventListener("change", e => { if (e.target.id == "wkon") WK.enabled = e.target.checked });

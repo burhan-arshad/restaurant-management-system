@@ -209,23 +209,3 @@ def org_report(r=Depends(owner), db=Depends(get_db)):
         out.append({"slug": x.slug, "name": x.name, "currency": x.currency, "orders_today": t[0], "sales_today_cents": t[1], "orders_30d": t30[0], "sales_30d_cents": t30[1]})
     return out
 
-# ---------------------------------------------------------------- carga rapida de platos
-class BulkIn(BaseModel): text: str = Field(min_length=3, max_length=20000)
-@router.post("/api/r/{slug}/owner/items/bulk", status_code=201)
-def bulk_items(b: BulkIn, request: Request, r=Depends(owner), db=Depends(get_db)):
-    """Una linea por plato:  Categoria; Nombre; Precio; Descripcion (opcional)"""
-    limit(request, "bulk", 20, 3600)
-    lines = [x.strip() for x in b.text.splitlines() if x.strip()][:300]; made = skipped = 0
-    cats = {c.name.lower(): c for c in db.exec(select(Category).where(Category.restaurant_id == r.id)).all()}
-    for ln in lines:
-        parts = [p.strip() for p in re.split(r"[;\t|]", ln)] if re.search(r"[;\t|]", ln) else [p.strip() for p in ln.split(",", 2)]
-        if len(parts) < 3: skipped += 1; continue
-        cat, name, price = parts[0][:60], parts[1][:80], parts[2].replace(",", ".").replace(" ", "")
-        try: cents = round(float(re.sub(r"[^0-9.]", "", price)) * 100)
-        except ValueError: skipped += 1; continue
-        if not cat or not name or cents < 0 or cents > 100_000_000: skipped += 1; continue
-        c = cats.get(cat.lower())
-        if not c:
-            c = Category(restaurant_id=r.id, name=cat, sort=len(cats)); db.add(c); db.commit(); db.refresh(c); cats[cat.lower()] = c
-        db.add(Item(restaurant_id=r.id, category_id=c.id, name=name, price_cents=cents, description=(parts[3][:300] if len(parts) > 3 else ""))); made += 1
-    db.commit(); return {"created": made, "skipped": skipped}
