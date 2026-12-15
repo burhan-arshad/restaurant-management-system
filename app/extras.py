@@ -10,7 +10,7 @@ from . import billing, console, mailer, storage, langs
 from .db import get_db
 from .models import Restaurant, User, Category, Item, OptionGroup, Option, DiningTable, Order, OrderLine, Review, Reservation, Org, Translation, now
 from .security import limit, make_token
-from .main import rest, owner, ops, floor_, hub, need_active, tz_of, local_midnight, own_item
+from .main import rest, owner, ops, floor_, hub, need_active, need_feat, tz_of, local_midnight, own_item
 
 router = APIRouter()
 EMAIL = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
@@ -64,7 +64,7 @@ class RevItem(BaseModel): item_id: int; rating: int = Field(ge=1, le=5); comment
 class RevIn(BaseModel): reviews: list[RevItem] = Field(min_length=1, max_length=30)
 @router.post("/api/r/{slug}/track/{code}/reviews", status_code=201)
 def review_add(code: str, b: RevIn, request: Request, r=Depends(rest), db=Depends(get_db)):
-    limit(request, "review", 20, 3600)
+    limit(request, "review", 20, 3600); need_feat(db, r, "reviews")
     o = db.exec(select(Order).where(Order.restaurant_id == r.id, Order.track_code == code)).first()
     if not o: raise HTTPException(404)
     if o.status not in ("ready", "done"): raise HTTPException(409, "review_not_yet")
@@ -90,7 +90,7 @@ class ResIn(BaseModel):
 def res_dict(x): return {"id": x.id, "code": x.code, "name": x.name, "phone": x.phone, "email": x.email, "guests": x.guests, "at": x.at.isoformat(timespec="minutes"), "note": x.note, "status": x.status, "table_no": x.table_no}
 @router.post("/api/r/{slug}/reservations", status_code=201)
 def res_create(b: ResIn, request: Request, bg: BackgroundTasks, r=Depends(rest), db=Depends(get_db)):
-    limit(request, "reserve", 5, 3600); need_active(r)
+    limit(request, "reserve", 5, 3600); need_active(r); need_feat(db, r, "reservations")
     if not r.reservations_on: raise HTTPException(422, "reservations_off")
     try: at = datetime.strptime(f"{b.date} {b.time}", "%Y-%m-%d %H:%M")
     except ValueError: raise HTTPException(422, "res_time")
@@ -160,7 +160,7 @@ def clone_menu(db, src, dst):
             db.commit()
 @router.post("/api/r/{slug}/owner/branches", status_code=201)
 def branch_add(b: BranchIn, request: Request, r=Depends(owner), db=Depends(get_db)):
-    limit(request, "branch", 5, 86400)
+    limit(request, "branch", 5, 86400); need_feat(db, r, "branches")
     ow = console.owner_of(db, r.id); bp = branch_plan(db)
     if not ow or not bp: raise HTTPException(503, "branches_unavailable")
     if len(org_branches(db, r)) >= 20: raise HTTPException(422, "branch_limit")

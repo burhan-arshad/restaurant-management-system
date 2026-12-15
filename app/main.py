@@ -198,9 +198,10 @@ def menu(lang: str = "", r=Depends(rest), db=Depends(get_db)):
     os_ = db.exec(select(Option).where(Option.group_id.in_([g.id for g in gs]))).all() if gs else []
     grp = lambda i: [{"id": g.id, "name": g.name, "name_en": g.name_en, "required": g.required, "multi": g.multi, "options": [o.model_dump(exclude={"group_id"}) for o in os_ if o.group_id == g.id]} for g in gs if g.item_id == i.id]
     rt = {x[0]: (round(float(x[1]), 1), x[2]) for x in db.exec(select(Review.item_id, func.avg(Review.rating), func.count(Review.id)).where(Review.restaurant_id == r.id).group_by(Review.item_id)).all()}
-    info = {"name": r.name, "slug": r.slug, "extra_item_pct": r.extra_item_pct, "open": is_active(r), "features": billing.features(db, r), "currency": r.currency, "language": r.language, "logo": r.logo, "timezone": r.timezone,
-            "delivery": {"on": bool(r.delivery_on), "fee_cents": r.delivery_fee_cents, "min_cents": r.delivery_min_cents}, "reservations": bool(r.reservations_on), "paper_mm": r.paper_mm}
-    return langs.localize(db, r, lang[:2].lower(), {"restaurant": info, "weekly": weekly_state(db, r), "categories": [{"id": c.id, "name": c.name, "name_en": c.name_en, "items": [{**i.model_dump(), "rating": rt.get(i.id, (0, 0))[0], "rating_n": rt.get(i.id, (0, 0))[1], "groups": grp(i)} for i in items if i.category_id == c.id]} for c in cats]})
+    fx = billing.features(db, r)
+    info = {"name": r.name, "slug": r.slug, "extra_item_pct": r.extra_item_pct, "open": is_active(r), "features": fx, "currency": r.currency, "language": r.language, "logo": r.logo, "timezone": r.timezone,
+            "delivery": {"on": bool(r.delivery_on) and fx["delivery"], "fee_cents": r.delivery_fee_cents, "min_cents": r.delivery_min_cents}, "reservations": bool(r.reservations_on) and fx["reservations"], "paper_mm": r.paper_mm}
+    return langs.localize(db, r, lang[:2].lower(), {"restaurant": info, "weekly": weekly_state(db, r), "categories": [{"id": c.id, "name": c.name, "name_en": c.name_en, "items": [{**i.model_dump(**({} if fx["ar_3d"] else {"exclude": {"model"}})), "rating": rt.get(i.id, (0, 0))[0] if fx["reviews"] else 0, "rating_n": rt.get(i.id, (0, 0))[1] if fx["reviews"] else 0, "groups": grp(i)} for i in items if i.category_id == c.id]} for c in cats]})
 
 def eta_minutes(units, pct):  # el plato mas lento + un % del resto (se cocinan en paralelo)
     if not units: return 0
@@ -261,7 +262,7 @@ def create_order(body: OrderIn, request: Request, bg: BackgroundTasks, r=Depends
     if body.tip_cents > subtotal: raise HTTPException(422, "Propina no valida")
     fee = 0
     if body.channel == "delivery":
-        if not r.delivery_on: raise HTTPException(422, "delivery_off")
+        if not r.delivery_on or not billing.features(db, r)["delivery"]: raise HTTPException(422, "delivery_off")
         if len(body.phone.strip()) < 6 or len(body.address.strip()) < 5: raise HTTPException(422, "delivery_data")
         if subtotal < r.delivery_min_cents: raise HTTPException(422, "delivery_min")
         fee = r.delivery_fee_cents
@@ -682,7 +683,7 @@ def model_file(name: str, r=Depends(rest)):
     raise HTTPException(404)
 @app.post("/api/r/{slug}/owner/items/{iid}/model", status_code=201)
 def model_upload(iid: int, request: Request, r=Depends(owner), data: bytes = Depends(console.body_bytes), db=Depends(get_db)):
-    limit(request, "model", 60, 3600); i = own_item(db, r, iid); old = i.model
+    limit(request, "model", 60, 3600); need_feat(db, r, "ar_3d"); i = own_item(db, r, iid); old = i.model
     i.model = storage.save_model(r.id, data); db.add(i); db.commit(); storage.delete_model(r.id, old); return {"model": i.model}
 @app.delete("/api/r/{slug}/owner/items/{iid}/model")
 def model_remove(iid: int, r=Depends(owner), db=Depends(get_db)):

@@ -50,9 +50,30 @@ def image_kind(data):
     if data.startswith(b"\xff\xd8\xff"): return "jpg", "image/jpeg"
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP": return "webp", "image/webp"
     return None
+MAX_RAW_IMAGE = 12 * 1024 * 1024
+def shrink_image(data):
+    """Foto grande (movil, Excel) -> JPEG de hasta 1280 px y menos de 1 MB. Solo se decodifica si el contenido es de verdad PNG/JPG/WEBP."""
+    if not image_kind(data): raise HTTPException(422, "Solo PNG, JPG o WEBP")
+    try:
+        import io
+        from PIL import Image, ImageOps
+        Image.MAX_IMAGE_PIXELS = 60_000_000
+        im = ImageOps.exif_transpose(Image.open(io.BytesIO(data))); im.load()
+        if im.mode in ("RGBA", "LA", "P"):
+            im = im.convert("RGBA"); bg = Image.new("RGB", im.size, (255, 255, 255)); bg.paste(im, mask=im.split()[-1]); im = bg
+        else: im = im.convert("RGB")
+        for side in (1280, 1000, 800, 600):
+            t = im.copy(); t.thumbnail((side, side))
+            for q in (85, 72, 60, 48):
+                b = io.BytesIO(); t.save(b, "JPEG", quality=q, optimize=True)
+                if b.tell() <= MAX_IMAGE - 4096: return b.getvalue()
+    except HTTPException: raise
+    except Exception: raise HTTPException(422, "No se pudo leer la imagen")
+    raise HTTPException(413, "Imagen demasiado grande")
 def save_image(rid, data):
     if not data: raise HTTPException(422, "Archivo vacio")
-    if len(data) > MAX_IMAGE: raise HTTPException(413, "Imagen demasiado grande (max 1 MB)")
+    if len(data) > MAX_RAW_IMAGE: raise HTTPException(413, "Imagen demasiado grande (max 12 MB)")
+    if len(data) > MAX_IMAGE or (image_kind(data) or ("", ""))[0] == "png" and len(data) > 300 * 1024: data = shrink_image(data)
     kind = image_kind(data)
     if not kind: raise HTTPException(422, "Solo PNG, JPG o WEBP")
     d = folder(rid, "img")

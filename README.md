@@ -163,3 +163,12 @@ Admin -> Menu tab -> "Import menu from a file": download the template (or your c
 * **Pictures**: link column (auto-detected), ZIP (CSV + photos; photos are matched to dishes by file name even when the CSV has no image column), or the "Add pictures" button: pick many photos, they are shrunk on the phone and assigned to dishes by file name (chicken-karahi.jpg -> Chicken karahi). Note: chatbot-made CSVs usually contain invented picture links; use the ZIP / Add pictures route for real photos.
 * The old manual "bulk add" box at the bottom of the Menu tab was removed (the API endpoint is still there).
 * **Weekly menu QR** (Menu tab -> Weekly menu): `/r/<slug>/weekly` shows only the weekly menu, day by day (today first); QR at `/r/<slug>/qr/weekly.svg`.
+
+### v1.5.5 - Excel (.xlsx) import with the pictures inside the sheet
+Upload the .xlsx itself (a CSV cannot contain pictures; "Save as CSV" drops them). Supported: pictures set to "Place in cell", floating pictures (matched to the dish by row), `=IMAGE("url")`, hyperlinks to pictures; photos > 1 MB are shrunk automatically (max 1280 px). Header row can be anywhere in the first 12 rows; headers are matched loosely ("Item Name", "Price (Rs)", "Photo"...). Messy values are accepted: "Rs. 1,250/-", "15 mins", "Out of stock"; too-long names/descriptions are shortened (warning); repeated dishes are skipped (warning); only rows without a name or price are errors. New dependencies: openpyxl, pillow, defusedxml.
+
+## v1.5.6 — Excel menus with sections
+Files like "title rows + one table per section (Pizzas, Kebab...) with its own header" now import fully: section titles become categories, repeated headers are skipped, several price columns ("Normal / Doble", "Mediana 32 cm / Familiar 50 cm") become a required "Size" option group, and floating or in-cell pictures are attached to their row. Upload the .xlsx itself (a CSV export drops the pictures).
+
+## v1.5.7 — Basic vs Pro
+New plan features (each can be switched per plan by the platform admin): 3D/AR, delivery, reservations, dish star ratings, multiple branches, Excel/CSV import. Basic = menu, orders, kitchen, cash closing, invoices. Pro = everything. Enforced on the server and hidden from customers; existing databases get the new ticks automatically at startup (Basic: Pro-only features off). `/pricing` now has a full comparison table.

@@ -7,16 +7,27 @@ from sqlmodel import Session, select
 from .db import engine
 from .models import Plan, Restaurant, SubPayment, PlatformLog, PlatformAccount, User, Setting, now
 GRACE_DAYS = int(os.getenv("GRACE_DAYS", "3"))
-FEATURES = ["invoices", "team_roles", "table_alerts", "cash_close", "weekly_menu"]
+FEATURES = ["invoices", "team_roles", "table_alerts", "cash_close", "weekly_menu", "ar_3d", "delivery", "reservations", "reviews", "branches", "menu_import"]
+PRO_ONLY = ("team_roles", "table_alerts", "weekly_menu", "ar_3d", "delivery", "reservations", "reviews", "branches", "menu_import")
 ALL = {f: True for f in FEATURES}
 DEFAULT_PLANS = [
     dict(code="trial", name="Trial", description="30 dias para probarlo todo", trial_days=30, max_tables=20, max_staff=5, features=ALL, public=1, sort=0),
-    dict(code="basic", name="Basic", description="Carta, pedidos y cocina", price_month_cents=1900, price_year_cents=19000, max_tables=15, max_staff=4, features={"invoices": True, "team_roles": False, "table_alerts": False, "cash_close": True, "weekly_menu": False}, sort=1),
+    dict(code="basic", name="Basic", description="Carta, pedidos y cocina", price_month_cents=1900, price_year_cents=19000, max_tables=15, max_staff=4, features={f: f not in PRO_ONLY for f in FEATURES}, sort=1),
     dict(code="pro", name="Pro", description="Todo incluido", price_month_cents=3900, price_year_cents=39000, max_tables=40, max_staff=15, features=ALL, sort=2),
     dict(code="branch", name="Extra branch", description="Additional branch of an existing restaurant", price_month_cents=900, price_year_cents=9000, max_tables=40, max_staff=15, features=ALL, public=0, sort=8),
     dict(code="demo", name="Demo (interno)", description="Sin limites, solo para demos", max_tables=500, max_staff=100, features=ALL, public=0, sort=9)]
+def sync_plan_features(db):
+    """Instalaciones anteriores: anade las funciones nuevas a cada plan (sin tocar lo que el admin ya haya cambiado)."""
+    for p in db.exec(select(Plan)).all():
+        d = json.loads(p.features_json or "{}"); base = next((x for x in DEFAULT_PLANS if x["code"] == p.code), None)
+        miss = [f for f in FEATURES if f not in d]
+        if miss:
+            for f in miss: d[f] = bool(base["features"].get(f, True)) if base else True
+            p.features_json = json.dumps(d); db.add(p)
+    db.commit()
 def seed_plans(db):
-    if db.exec(select(Plan)).first():  # instalaciones anteriores: anadir el plan de sede adicional
+    if db.exec(select(Plan)).first():
+        sync_plan_features(db)  # instalaciones anteriores: anadir el plan de sede adicional
         if not db.exec(select(Plan).where(Plan.code == "branch")).first():
             p = next(x for x in DEFAULT_PLANS if x["code"] == "branch"); d = dict(p); f = d.pop("features"); db.add(Plan(features_json=json.dumps(f), **d)); db.commit()
         return

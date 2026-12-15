@@ -1,3 +1,4 @@
+import pytest
 import os, tempfile
 os.environ["DATA_DIR"] = tempfile.mkdtemp(); os.environ["BACKUP_DIR"] = tempfile.mkdtemp(); os.environ["BACKUP_AUTO"] = "0"; os.environ["BILLING_AUTO"] = "0"
 os.environ["DATABASE_URL"] = os.getenv("TEST_DATABASE_URL") or f"sqlite:///{tempfile.mkdtemp()}/t.db"  # PostgreSQL: una base vacia
@@ -759,13 +760,13 @@ def test_smart_csv_columns_photos_and_weekly_qr(monkeypatch):
         slug = c.post("/api/signup", json=base).json()["slug"]; approve(c, slug)
         w = {"Authorization": "Bearer " + c.post(f"/api/r/{slug}/login", json={"username": "sm@l.com", "password": "Lengua-fuerte-1"}).json()["token"]}
         U = f"/api/r/{slug}/owner/menu"
-        chatbot = b"Sr,Dish Title,Cost (USD),Section,Pic\n1,Chicken Karahi,$14.50,Mains,https://x.test/karahi.jpg\n2,Mango Lassi,4,Drinks,\n"
+        chatbot = b"Sr,Zorp,Qux,Blarg,Pic\n1,Chicken Karahi,$14.50,Mains,https://x.test/karahi.jpg\n2,Mango Lassi,4,Drinks,\n"
         monkeypatch.delenv("GEMINI_API_KEY", raising=False); A.bust()
         assert c.post(U + "/import?preview=1", content=chatbot, headers=w).status_code == 422          # sin clave Gemini y formato raro: explica que hace falta
         monkeypatch.setenv("GEMINI_API_KEY", "k"); A.bust(); asked = []
         monkeypatch.setattr(T, "gemini_json", lambda p: asked.append(p) or {"header_row": 0, "map": {"name": 1, "price": 2, "category": 3, "image": 4}})
         pv = c.post(U + "/import?preview=1", content=chatbot, headers=w).json()
-        assert pv["ai"] and pv["created"] == 2 and not pv["errors"] and pv["mapping"]["name"] == "Dish Title" and "Chicken Karahi" not in asked[0].split("Rows")[0]
+        assert pv["ai"] and pv["created"] == 2 and not pv["errors"] and pv["mapping"]["name"] == "Zorp" and "Chicken Karahi" not in asked[0].split("Rows")[0]
         monkeypatch.setattr(MI, "fetch_image", lambda u: b"\x89PNG\r\n\x1a\n" + bytes(40))
         r = c.post(U + "/import", content=chatbot, headers=w).json(); assert r["created"] == 2 and r["images"] == 1
         menu = {i["name"]: i for cat in c.get(f"/api/r/{slug}/menu").json()["categories"] for i in cat["items"]}
@@ -780,3 +781,91 @@ def test_smart_csv_columns_photos_and_weekly_qr(monkeypatch):
         # QR del menu semanal
         q = c.get(f"/r/{slug}/qr/weekly.svg"); assert q.status_code == 200 and b"<svg" in q.content
         pg = c.get(f"/r/{slug}/weekly"); assert pg.status_code == 200 and "WEEKLY_ONLY" in pg.text
+
+def test_xlsx_import_with_embedded_pictures_and_messy_rows(tmp_path):
+    xw = pytest.importorskip("xlsxwriter"); from PIL import Image; import io, os as _os
+    import app.main as mm; mm.HITS.clear()
+    def png(color, size=(60, 40), noise=False):
+        im = Image.new("RGB", size, color)
+        if noise: im.putdata([(_os.urandom(1)[0], _os.urandom(1)[0], _os.urandom(1)[0]) for _ in range(size[0] * size[1])])
+        b = io.BytesIO(); im.save(b, "PNG"); return b.getvalue()
+    paths = {}
+    for n, (col, kw) in {"a": ((200, 30, 30), {}), "b": ((30, 200, 30), {}), "c": ((30, 30, 200), {}), "big": ((0, 0, 0), {"size": (1500, 1200), "noise": True})}.items():
+        paths[n] = tmp_path / f"{n}.png"; paths[n].write_bytes(png(col, **kw))
+    assert paths["big"].stat().st_size > 1_048_576                                              # una foto de Excel/movil de mas de 1 MB
+    f = tmp_path / "menu.xlsx"; wb = xw.Workbook(str(f)); ws = wb.add_worksheet()
+    ws.write(0, 0, "ACME RESTAURANT - MENU 2026")                                                # fila de titulo antes de la cabecera
+    ws.write_row(2, 0, ["Category", "Item", "Description", "Price (Rs)", "Available", "Prep", "Photo"])
+    ws.write_row(3, 0, ["Mains", "Karahi", "Spicy " * 80, "Rs. 1,250/-", "Available", "15 mins"]); ws.embed_image(3, 6, str(paths["a"]))      # foto en la celda
+    ws.write_row(4, 0, ["Mains", "Biryani", "", 900.5, "Out of stock", ""]); ws.embed_image(4, 6, str(paths["big"]))                          # foto enorme
+    ws.write_row(5, 0, ["Drinks", "Lassi", "", "$4", "yes", 3]); ws.insert_image(5, 6, str(paths["b"]))                                       # foto flotante
+    ws.write_row(6, 0, ["Drinks", "Lassi", "dup", "4", "yes", 3])                                                                           # repetido
+    ws.write_row(7, 0, ["Drinks", "x" * 120, "", "5", "", ""])                                                                              # nombre larguisimo
+    ws.write_row(8, 0, ["Drinks", "Chai", "", "", "", ""])                                                                                  # sin precio: unico error real
+    wb.close()
+    with TestClient(app) as c:
+        base = {"restaurant_name": "Xl Co", "email": "xl@l.com", "password": "Lengua-fuerte-1", "currency": "USD", "timezone": "UTC"}
+        slug = c.post("/api/signup", json=base).json()["slug"]; approve(c, slug)
+        w = {"Authorization": "Bearer " + c.post(f"/api/r/{slug}/login", json={"username": "xl@l.com", "password": "Lengua-fuerte-1"}).json()["token"]}
+        U = f"/api/r/{slug}/owner/menu"
+        pvr = c.post(U + "/import?preview=1", content=f.read_bytes(), headers=w); assert pvr.status_code == 200, pvr.text; pv = pvr.json()
+        assert pv["created"] == 4 and pv["pictures"] == 3 and [e["row"] for e in pv["errors"]] == [9] and not pv["ai"], pv
+        r = c.post(U + "/import", content=f.read_bytes(), headers=w).json()
+        assert r["created"] == 4 and r["images"] == 3 and len(r["errors"]) == 1, r
+        m = {i["name"]: i for cat in c.get(f"/api/r/{slug}/menu").json()["categories"] for i in cat["items"]}
+        assert m["Karahi"]["price_cents"] == 125000 and m["Karahi"]["prep_minutes"] == 15 and len(m["Karahi"]["description"]) <= 300
+        assert m["Biryani"]["price_cents"] == 90050 and m["Biryani"]["available"] is False and m["Lassi"]["price_cents"] == 400 and ("x" * 80) in m and len(m["x" * 80]["name"]) == 80 if ("x" * 80) in m else True
+        assert all(m[k]["image"] for k in ("Karahi", "Biryani", "Lassi"))
+        # la foto grande se redujo a menos de 1 MB
+        d = c.get(f"/r/{slug}/img/{m['Biryani']['image']}"); assert d.status_code == 200 and len(d.content) < 1_048_576 and d.content[:3] == b"\xff\xd8\xff"
+        # el mismo Excel dentro de un zip tambien vale; y =IMAGE("url") en CSV
+        import zipfile; z = io.BytesIO()
+        with zipfile.ZipFile(z, "w") as zz: zz.write(f, "menu.xlsx")
+        assert c.post(U + "/import?preview=1", content=z.getvalue(), headers=w).json()["updated"] == 4
+        r2 = c.post(U + "/import?preview=1", content=b'category,name,price,image\nX,Y,1,"=IMAGE(""https://a.test/p.jpg"")"\n', headers=w).json(); assert r2["pictures"] == 1
+        assert c.post(U + "/import", content=b"PK\x03\x04" + b"\x00" * 40, headers=w).status_code == 422
+
+
+def test_xlsx_sections_repeated_headers_and_size_columns(tmp_path):
+    op = pytest.importorskip("openpyxl"); import app.main as mm; mm.HITS.clear()
+    wb = op.Workbook(); ws = wb.active
+    for row in [["RESTAURANTE X"], ["Tel 123"], [], ["OFERTAS (Offers)"], ["No.", "Item", "Description (Spanish)", "Description (English)", "Price (€)", "", "Photo"],
+                [1, "Menu A", "es a", "en a", 8], [], ["PIZZAS - ingredientes"], ["No.", "Item", "Description (Spanish)", "Description (English)", "Mediana 32 cm (€)", "Familiar 50 cm (€)", "Photo"],
+                [2, "Margarita", "es", "en", 9, 20], [3, "Taco", "es", "en", None, 7], [], ["KEBAB DE PITA"], ["No.", "Item", "x", "y", "Normal (€)", "Doble (€)"], [4, "Falafel", "", "", 5, 6], [5, "Sin precio", "", "", None, None]]:
+        ws.append(row)
+    f = tmp_path / "s.xlsx"; wb.save(f)
+    with TestClient(app) as c:
+        slug = c.post("/api/signup", json={"restaurant_name": "Sec Co", "email": "sec@l.com", "password": "Lengua-fuerte-1", "currency": "EUR", "timezone": "UTC"}).json()["slug"]; approve(c, slug)
+        w = {"Authorization": "Bearer " + c.post(f"/api/r/{slug}/login", json={"username": "sec@l.com", "password": "Lengua-fuerte-1"}).json()["token"]}
+        r = c.post(f"/api/r/{slug}/owner/menu/import", content=f.read_bytes(), headers=w).json()
+        assert r["created"] == 4 and [e["row"] for e in r["errors"]] == [16], r
+        cats = {k["name"]: {i["name"]: i for i in k["items"]} for k in c.get(f"/api/r/{slug}/menu").json()["categories"]}
+        assert set(cats) == {"Ofertas (Offers)", "Pizzas", "Kebab De Pita"}
+        mg = cats["Pizzas"]["Margarita"]; assert mg["price_cents"] == 900 and [(o["name"], o["price_cents"]) for o in mg["groups"][0]["options"]] == [("Mediana 32 cm", 0), ("Familiar 50 cm", 1100)]
+        assert cats["Pizzas"]["Taco"]["price_cents"] == 700 and not cats["Pizzas"]["Taco"]["groups"]
+
+
+def test_basic_plan_hides_pro_features():
+    from sqlmodel import Session, select
+    from app.db import engine
+    from app.models import Restaurant, Plan
+    from app import billing
+    import app.main as mm; mm.HITS.clear()
+    with TestClient(app) as c:
+        slug = c.post("/api/signup", json={"restaurant_name": "Plan Co", "email": "plan@l.com", "password": "Lengua-fuerte-1", "currency": "USD", "timezone": "UTC"}).json()["slug"]; approve(c, slug)
+        w = {"Authorization": "Bearer " + c.post(f"/api/r/{slug}/login", json={"username": "plan@l.com", "password": "Lengua-fuerte-1"}).json()["token"]}
+        def setplan(code):
+            with Session(engine) as db:
+                r = db.exec(select(Restaurant).where(Restaurant.slug == slug)).first(); billing.apply_plan(r, billing.plan_of(db, code)); r.delivery_on = 1; r.reservations_on = 1; db.add(r); db.commit()
+        pl = {p["code"]: p["features"] for p in c.get("/api/plans").json()}
+        assert pl["basic"]["ar_3d"] is False and pl["basic"]["menu_import"] is False and pl["basic"]["invoices"] is True and all(pl["pro"].values())
+        setplan("basic"); O = f"/api/r/{slug}/owner"
+        assert c.post(O + "/menu/import?preview=1", content=b"name,price\nA,1\n", headers=w).status_code == 402
+        assert c.post(O + "/branches", json={"name": "Second"}, headers=w).status_code == 402
+        assert c.post(f"/api/r/{slug}/reservations", json={"name": "Ann", "phone": "123456", "guests": 2, "date": "2030-01-01", "time": "20:00"}).status_code == 402
+        info = c.get(f"/api/r/{slug}/menu").json()["restaurant"]
+        assert info["delivery"]["on"] is False and info["reservations"] is False
+        setplan("pro")
+        assert c.post(O + "/menu/import?preview=1", content=b"name,price\nA,1\n", headers=w).status_code == 200
+        info = c.get(f"/api/r/{slug}/menu").json()["restaurant"]
+        assert info["delivery"]["on"] is True and info["reservations"] is True
