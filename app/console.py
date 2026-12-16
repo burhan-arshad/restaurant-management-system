@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import text, update
-from sqlmodel import Session, select, func
+from sqlmodel import Session, select, func, SQLModel
 from starlette.background import BackgroundTask
 from . import billing, storage, twofa, mailer, backup as bk
 from .db import engine, get_db
@@ -339,20 +339,29 @@ def plat_owner_email(rid: int, b: EmailChange, db=Depends(get_db)):
     if email_taken(db, email): raise HTTPException(409, "Este email ya tiene una cuenta")
     billing.log(db, "owner_email", rid, f"{u.username} -> {email}"); u.username = email; r.billing_email = email; db.add(u); db.add(r); db.commit(); return {"ok": True}
 
-class DeleteIn(BaseModel): confirm: str = Field(max_length=60); password: str = Field(max_length=100)
+class DeleteIn(BaseModel): confirm: str = Field(max_length=60); password: str = Field(max_length=100); force: bool = False
 @router.post("/api/platform/restaurants/{rid}/delete")
 def plat_delete(rid: int, b: DeleteIn, request: Request, a=Depends(admin), db=Depends(get_db)):
     r = get_rest(db, rid); check_lock(request, f"pa:{a.id}")
     if not vp(b.password, a.password_hash): failed(request, f"pa:{a.id}"); raise HTTPException(422, "Contrasena incorrecta")
     if b.confirm != r.slug: raise HTTPException(422, "El codigo no coincide")
-    if count(db, Invoice, Invoice.restaurant_id == rid) or count(db, SubPayment, SubPayment.restaurant_id == rid):
-        raise HTTPException(409, "Tiene facturas o pagos que hay que conservar: bloquealo en lugar de borrarlo")
+    keep = count(db, Invoice, Invoice.restaurant_id == rid) or count(db, SubPayment, SubPayment.restaurant_id == rid)
+    if keep and not b.force:
+        raise HTTPException(409, "Tiene facturas o pagos que normalmente hay que conservar: bloquealo, o borralo de todas formas confirmando que tambien se borran las facturas y pagos")
+    if keep: billing.log(db, "force_delete_records", rid, f"invoices+payments of {r.slug}")
+    for M in (Invoice, SubPayment):
+        for row in db.exec(select(M).where(M.restaurant_id == rid)).all(): db.delete(row)
+        db.flush()
     gids = [g.id for g in db.exec(select(OptionGroup).where(OptionGroup.restaurant_id == rid))]; oids = [o.id for o in db.exec(select(Order).where(Order.restaurant_id == rid))]
     batches = [select(Option).where(Option.group_id.in_(gids or [0])), select(OrderLine).where(OrderLine.order_id.in_(oids or [0]))]
     batches += [select(M).where(M.restaurant_id == rid) for M in (WeeklyMenuItem, OptionGroup, TableAlert, Expense, BusinessDay, Order, Item, Category, DiningTable, User, PaymentProof)]
     for q in batches:
         for row in db.exec(q).all(): db.delete(row)
         db.flush()  # respeta el orden de las claves foraneas
+    for t in SQLModel.metadata.sorted_tables:   # cualquier otra tabla que apunte al restaurante (resenas, reservas, traducciones...)
+        if t.name != "restaurant" and "restaurant_id" in t.c and any(fk.column.table.name == "restaurant" for fk in t.c.restaurant_id.foreign_keys):
+            db.exec(t.delete().where(t.c.restaurant_id == rid))
+    db.flush()
     slug = r.slug; db.delete(r); db.commit(); storage.delete_uploads(rid); billing.log(db, "delete_restaurant", None, slug); return {"ok": True}
 
 # ---------------------------------------------------------------- admin: panel, pagos, comprobantes

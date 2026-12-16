@@ -39,3 +39,6 @@ node_modules/
 .idea/
 .DS_Store
 Thumbs.db
+
+PROJECT_STRUCTURE.txt
+SECURITY-AUDIT-BRIEF.md

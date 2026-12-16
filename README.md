@@ -172,3 +172,8 @@ Files like "title rows + one table per section (Pizzas, Kebab...) with its own h
 
 ## v1.5.7 — Basic vs Pro
 New plan features (each can be switched per plan by the platform admin): 3D/AR, delivery, reservations, dish star ratings, multiple branches, Excel/CSV import. Basic = menu, orders, kitchen, cash closing, invoices. Pro = everything. Enforced on the server and hidden from customers; existing databases get the new ticks automatically at startup (Basic: Pro-only features off). `/pricing` now has a full comparison table.
+
+### v1.5.8
+- Pricing page, home page and the owner's subscription block show the full A-to-Z feature table per plan (`planCompare()` in common.js).
+- Platform admin can force-delete a restaurant that has invoices/payments (extra confirmation, logged). Without it the delete is still refused.
+- Platform admin > Plans: all 11 features have a toggle per plan (changes apply at once to every restaurant on that plan).

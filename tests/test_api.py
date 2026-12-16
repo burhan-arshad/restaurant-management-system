@@ -420,6 +420,7 @@ def test_platform_approval_agents_proofs_and_security():
         assert c.post(f"{P_}/system/backup/download", json={"password": "mal"}, headers=A).status_code == 422
         z = zipfile.ZipFile(io.BytesIO(c.post(f"{P_}/system/backup/download", json={"password": ADMIN_PW}, headers=A).content)); assert any(n.startswith("db-") for n in z.namelist()) and any(n.endswith(".glb") for n in z.namelist())
         assert c.post(f"{P_}/restaurants/{rid}/delete", json={"confirm": slug, "password": ADMIN_PW}, headers=A).status_code == 409  # tiene pagos
+        assert c.post(f"{P_}/restaurants/{rid}/delete", json={"confirm": slug, "password": ADMIN_PW, "force": True}, headers=A).status_code == 200  # borrado forzado (confirmando que se pierden pagos)
         c.post("/api/signup", json={"restaurant_name": "Spam Bar", "email": "spam@x.es", "password": "secreto123", "currency": "EUR", "tables": 2})
         sp = next(x for x in c.get(f"{P_}/restaurants", headers=A).json() if x["slug"] == "spam-bar")
         assert c.post(f"{P_}/restaurants/{sp['id']}/delete", json={"confirm": "spam-bar", "password": ADMIN_PW}, headers=A).status_code == 200
@@ -865,6 +866,13 @@ def test_basic_plan_hides_pro_features():
         assert c.post(f"/api/r/{slug}/reservations", json={"name": "Ann", "phone": "123456", "guests": 2, "date": "2030-01-01", "time": "20:00"}).status_code == 402
         info = c.get(f"/api/r/{slug}/menu").json()["restaurant"]
         assert info["delivery"]["on"] is False and info["reservations"] is False
+        # el administrador puede dar o quitar una funcion a un plan desde el panel
+        H = admin_headers(c); bp = next(x for x in c.get("/api/platform/plans", headers=H).json() if x["code"] == "basic")
+        def put(feat, val):
+            body = {k: bp[k] for k in ("code", "name", "description", "price_month_cents", "price_year_cents", "trial_days", "max_tables", "max_staff", "active", "public", "sort")}
+            return c.patch("/api/platform/plans/basic", json={**body, "features": {**bp["features"], feat: val}}, headers=H)
+        assert put("delivery", True).status_code == 200 and c.get(f"/api/r/{slug}/menu").json()["restaurant"]["delivery"]["on"] is True
+        assert put("delivery", False).status_code == 200 and c.get(f"/api/r/{slug}/menu").json()["restaurant"]["delivery"]["on"] is False
         setplan("pro")
         assert c.post(O + "/menu/import?preview=1", content=b"name,price\nA,1\n", headers=w).status_code == 200
         info = c.get(f"/api/r/{slug}/menu").json()["restaurant"]

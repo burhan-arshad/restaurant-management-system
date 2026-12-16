@@ -105,6 +105,7 @@
             <h2 data-h="pT"></h2>
             <p class="sub" data-h="pS"></p>
             <div class="g" id="pl"></div>
+            <h3 id="cmpH" style="margin:26px 0 10px"></h3><div id="cmp"></div>
         </section>
         <section class="w">
             <h2 data-h="qT" style="margin-bottom:10px"></h2>
@@ -178,7 +179,8 @@
         $("#rb").innerHTML = T.rb.map(([a, b, c]) => `<tr><td><b>${a}</b></td><td><code>${b}</code></td><td>${c}</td></tr>`).join("") + `<tr><td colspan="3" class="hint">${T.note}</td></tr>`;
         $("#fq").innerHTML = T.q.map(([a, b]) => `<details><summary>${a}</summary><p>${b}</p></details>`).join("");
         fetch("/api/plans").then(r => { if (!r.ok) throw 0; return r.json() }).then(L => {
-            if (L[0] && window.setCur) setCur(L[0].currency); $("#pl").innerHTML = L.map(p => `<div class="card" style="display:grid;gap:8px;align-content:start"><h3>${esc(p.name)}</h3><div style="font-size:1.8rem;font-weight:900;color:var(--pist)">${p.price_month_cents ? eur(p.price_month_cents) + `<small class="hint">${T.mo}</small>` : T.free}</div>${p.price_year_cents ? `<div class="sm2">${eur(p.price_year_cents)}${T.yr}</div>` : ""}${p.trial_days ? `<div class="sm2">${p.trial_days}${T.days}</div>` : ""}<div class="sm2">${tr("subTablesU")}: ${p.max_tables} · ${tr("subTeamU")}: ${p.max_staff}</div><div>${Object.entries(p.features).map(([k, v]) => `<span class="pill ${v ? "p-paid" : "st-cancelled"}" style="margin:2px">${v ? "✓" : "✗"} ${tr("feat_" + k)}</span>`).join("")}</div><a class="btn" href="/signup">${T.start}</a></div>`).join("")
+            if (L[0] && window.setCur) setCur(L[0].currency); $("#pl").innerHTML = L.map(p => `<div class="card" style="display:grid;gap:8px;align-content:start"><h3>${esc(p.name)}</h3><div style="font-size:1.8rem;font-weight:900;color:var(--pist)">${p.price_month_cents ? eur(p.price_month_cents) + `<small class="hint">${T.mo}</small>` : T.free}</div>${p.price_year_cents ? `<div class="sm2">${eur(p.price_year_cents)}${T.yr}</div>` : ""}${p.trial_days ? `<div class="sm2">${p.trial_days}${T.days}</div>` : ""}<div class="sm2">${tr("subTablesU")}: ${p.max_tables} · ${tr("subTeamU")}: ${p.max_staff}</div><div>${Object.entries(p.features).map(([k, v]) => `<span class="pill ${v ? "p-paid" : "st-cancelled"}" style="margin:2px">${v ? "✓" : "✗"} ${tr("feat_" + k)}</span>`).join("")}</div><a class="btn" href="/signup">${T.start}</a></div>`).join("");
+            $("#cmpH").textContent = tr("cmpH"); $("#cmp").innerHTML = planCompare(L, { prices: false })
         }).catch(() => $("#pl").innerHTML = `<p class="mut">${T.perr}</p>`);
 
         fetch("/api/r/star-kebab/menu").then(r => $("#demo").hidden = !r.ok).catch(() => { });
