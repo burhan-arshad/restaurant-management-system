@@ -1251,3 +1251,9 @@ input, select, textarea, button { max-width: 100% }
     .row .btn { flex: 1 1 120px }
     h1 { overflow-wrap: anywhere }
 }
+
+/* WiFi + menu QR on the same card */
+.qrgrid.w2 { grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)) }
+.qrc .qq { display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
+.qrc small { display: block; font-size: .72rem; margin-top: 2px; color: #4a3d63 }
+.pq .qrgrid.w2 { grid-template-columns: repeat(2, 1fr) }

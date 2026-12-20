@@ -177,3 +177,7 @@ New plan features (each can be switched per plan by the platform admin): 3D/AR, 
 - Pricing page, home page and the owner's subscription block show the full A-to-Z feature table per plan (`planCompare()` in common.js).
 - Platform admin can force-delete a restaurant that has invoices/payments (extra confirmation, logged). Without it the delete is still refused.
 - Platform admin > Plans: all 11 features have a toggle per plan (changes apply at once to every restaurant on that plan).
+
+### v1.6.0 — optional WiFi QR
+Settings > WiFi: name, password, security, hidden. When enabled, every card in Tables shows two QR codes: "1 · Join WiFi" and "2 · Open the menu". The WiFi QR is created only for the owner (`/api/r/{slug}/owner/wifi-qr.svg`, needs login) and the password is never in a public page. A single QR cannot both join WiFi and open a website; for auto-opening the menu after joining, set a captive portal / redirect on the router.
+Migration 0014 adds the columns.

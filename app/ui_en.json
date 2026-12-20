@@ -509,7 +509,19 @@
   "pr55": "Extra branches with menu copy and combined report",
   "pr56": "Branch switcher and all-branches report",
   "cmpFeat": "Feature",
-  "cmpMax": "Compare plans"
+  "cmpMax": "Compare plans",
+  "wfH": "WiFi on the QR card (optional)",
+  "wfHelp": "If a guest has no mobile data, they scan the WiFi QR first, their phone joins your WiFi, then they scan the menu QR. The password is only used to make the QR and is never shown to guests online.",
+  "wfOn": "Print a WiFi QR next to the menu QR",
+  "wfName": "WiFi name (SSID)",
+  "wfPass": "WiFi password",
+  "wfSec": "Security",
+  "wfOpen": "Open (no password)",
+  "wfHid": "Hidden network",
+  "wfBad": "Check the WiFi name and password (WPA needs 8 to 63 characters).",
+  "wfStep1": "1 · Join WiFi",
+  "wfStep2": "2 · Open the menu",
+  "wfNet": "Network"
  },
  "TX": {
   "wkNone": "The weekly menu is not published yet.",

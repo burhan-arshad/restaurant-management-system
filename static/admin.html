@@ -204,7 +204,11 @@
         $("#sf").onsubmit = async e => { e.preventDefault(); const f = e.target; try { await api("/owner/staff", { method: "POST", body: { username: f.u.value, password: f.p.value, role: f.r.value } }, 1); f.reset(); loadStaff() } catch (x) { alert(x.status == 409 ? (String(x.detail).includes("cajero") ? tr("cashierNote") : tr("dup")) : x.status == 422 && String(x.detail).includes("plan") ? x.detail : tr("chk")) } };
         function drawTables(d) {
             TABLES = d.tables; ST.t = d.tables.length; ob(); $("#tf").n.value = d.tables.length; $("#tm").textContent = d.tables.length ? tr("tmHelp").replace("{max}", d.max) : tr("tmStart");
-            $("#tg").innerHTML = `<div class="qrc"><img src="${QR("menu")}" alt="QR"><b>${tr("menuQR")}</b></div>` + d.tables.map(n => `<div class="qrc"><img src="${QR("table/" + n)}" alt="QR ${n}"><b>${tr("tbl")} ${n}</b></div>`).join(""); renderAll()
+            const W = d.wifi && d.wifi.on; $("#tg").classList.toggle("w2", !!W);
+            const card = (img, label) => W ? `<div class="qrc"><div class="qq"><div><img class="wq" alt="WiFi"><small>${tr("wfStep1")}</small></div><div><img src="${img}" alt="QR"><small>${tr("wfStep2")}</small></div></div><b>${label}</b><small>${tr("wfNet")}: ${esc(d.wifi.ssid)}</small></div>` : `<div class="qrc"><img src="${img}" alt="QR"><b>${label}</b></div>`;
+            $("#tg").innerHTML = card(QR("menu"), tr("menuQR")) + d.tables.map(n => card(QR("table/" + n), tr("tbl") + " " + n)).join("");
+            if (W) fetch(`/api/r/${SLUG}/owner/wifi-qr.svg`, { headers: { Authorization: "Bearer " + localStorage.getItem("tok-" + SLUG) } }).then(r => r.ok ? r.text() : "").then(t => { if (t) { const u = "data:image/svg+xml;base64," + btoa(t); document.querySelectorAll("#tg img.wq").forEach(i => i.src = u) } }).catch(() => { });
+            renderAll()
         }
         $("#tf").onsubmit = async e => { e.preventDefault(); try { drawTables(await api("/owner/tables", { method: "PUT", body: { count: +e.target.n.value } }, 1)) } catch (x) { alert(tr("tableErr")) } };
         $("#pq").onclick = () => { document.body.classList.add("pq"); print() }; window.onafterprint = () => document.body.classList.remove("pq");

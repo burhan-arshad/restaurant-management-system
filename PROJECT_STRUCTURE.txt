@@ -1,0 +1,130 @@
+
+app
+    __init__.py
+    admin_reset.py
+    aikeys.py
+    backup.py
+    billing.py
+    console.py
+    db.py
+    extras.py
+    fiscal.py
+    langs.py
+    mailer.py
+    main.py
+    menuimport.py
+    models.py
+    restore.py
+    security.py
+    storage.py
+    translate.py
+    twofa.py
+    ui_en.json
+backups
+    db-20261205-2059.sqlite
+    db-20261208-0708.sqlite
+    db-20261209-0722.sqlite
+    db-20261210-1535.sqlite
+    db-20261212-2321.sqlite
+    db-20261213-2356.sqlite
+    db-20261215-0701.sqlite
+    manzil-e-shouq-20261209-0722.json.gz
+    manzil-e-shouq-20261210-1535.json.gz
+    manzil-e-shouq-20261215-0701.json.gz
+    star-kebab-20261205-2059.json.gz
+    star-kebab-20261208-0708.json.gz
+    star-kebab-20261208-0711.json.gz
+    star-kebab-20261209-0722.json.gz
+    star-kebab-20261210-1535.json.gz
+    star-kebab-20261212-2321.json.gz
+    star-kebab-20261213-2356.json.gz
+    star-kebab-20261215-0701.json.gz
+deploy
+    .env.example
+    .gitignore
+    Caddyfile
+    docker-compose.yml
+    Dockerfile
+migrations
+    versions
+        0001_initial.py
+        0002_tables.py
+        0003_i18n.py
+        0004_tips.py
+        0005_day_cash_alerts_eta.py
+        0006_legal_2fa_subscription_modify.py
+        0007_subscriptions.py
+        0008_weekly_menu.py
+        0009_platform.py
+        0010_features.py
+        0011_language.py
+        0012_translations.py
+        0013_ai_keys.py
+    env.py
+    README
+    script.py.mako
+static
+    models
+        .gitkeep
+        hamburguesa-pollo.glb
+        hamburguesa-ternera.glb
+        kebap-mixto.glb
+        kebap-pollo.glb
+        kebap-ternera.glb
+        lahmacun.glb
+        rollo-mixto.glb
+        rollo-pollo.glb
+        rollo-ternera.glb
+        rollo-xxl-mixto.glb
+        rollo-xxl-pollo.glb
+        rollo-xxl-ternera.glb
+    vendor
+        model-viewer.min.js
+    admin.html
+    agent.html
+    agent.js
+    common.js
+    console.css
+    console.js
+    dayreport.html
+    home.html
+    index.html
+    kitchen.html
+    menu-extra.js
+    owner-extra.js
+    platform.html
+    platform.js
+    pricing.html
+    receipt.html
+    SECURITY.md
+    signup.html
+    style.css
+    sw.js
+    ticket.html
+    waiter.html
+tests
+    test_api.py
+userdata
+    uploads
+        1
+            img
+    .gitignore
+    secret.key
+.dockerignore
+.env
+.env.example
+.gitignore
+alembic.ini
+data.db
+data.db-shm
+data.db-wal
+DEPLOY.md
+Dockerfile
+new
+pack.py
+project_context.txt
+PROJECT_STRUCTURE.txt
+README.md
+requirements.lock
+requirements.txt
+SECURITY-AUDIT-BRIEF.md

@@ -23,6 +23,8 @@ class Restaurant(SQLModel, table=True):
     org_id: Optional[int] = Field(default=None, index=True); branch_of: Optional[int] = None  # branch_of = id de la sede principal
     delivery_on: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); delivery_fee_cents: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); delivery_min_cents: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     reservations_on: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); paper_mm: int = Field(default=80, sa_column_kwargs={"server_default": "80"})
+    wifi_on: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); wifi_ssid: str = Field(default="", sa_column_kwargs={"server_default": ""}); wifi_pass: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    wifi_sec: str = Field(default="WPA", sa_column_kwargs={"server_default": "WPA"}); wifi_hidden: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
 class Org(SQLModel, table=True):  # un dueno con varias sedes
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = ""; owner_email: str = Field(default="", index=True); created_at: Optional[NaiveDatetime] = Field(default_factory=now)

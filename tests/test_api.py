@@ -877,3 +877,23 @@ def test_basic_plan_hides_pro_features():
         assert c.post(O + "/menu/import?preview=1", content=b"name,price\nA,1\n", headers=w).status_code == 200
         info = c.get(f"/api/r/{slug}/menu").json()["restaurant"]
         assert info["delivery"]["on"] is True and info["reservations"] is True
+
+
+def test_wifi_qr_is_optional_and_private():
+    import app.main as mm; mm.HITS.clear()
+    with TestClient(app) as c:
+        slug = c.post("/api/signup", json={"restaurant_name": "Wifi Co", "email": "wifi@l.com", "password": "Lengua-fuerte-1", "currency": "USD", "timezone": "UTC", "tables": 2}).json()["slug"]; approve(c, slug)
+        w = {"Authorization": "Bearer " + c.post(f"/api/r/{slug}/login", json={"username": "wifi@l.com", "password": "Lengua-fuerte-1"}).json()["token"]}
+        O = f"/api/r/{slug}/owner"; p = c.get(O + "/profile", headers=w).json(); assert p["wifi_on"] is False
+        base = {k: p[k] for k in ("name", "currency", "timezone", "language", "paper_mm")}
+        assert c.get(O + "/wifi-qr.svg", headers=w).status_code == 404                                            # desactivado
+        assert c.put(O + "/profile", json={**base, "wifi_on": True, "wifi_ssid": "Cafe", "wifi_pass": "short"}, headers=w).status_code == 422   # WPA pide 8+ caracteres
+        assert c.put(O + "/profile", json={**base, "wifi_on": True, "wifi_ssid": "", "wifi_pass": "password123"}, headers=w).status_code == 422
+        ok = c.put(O + "/profile", json={**base, "wifi_on": True, "wifi_ssid": "Cafe Ali", "wifi_pass": "pa;ss word1"}, headers=w); assert ok.status_code == 200 and ok.json()["wifi_on"] is True
+        q = c.get(O + "/wifi-qr.svg", headers=w); assert q.status_code == 200 and q.content.startswith(b"<svg")
+        assert c.get(O + "/wifi-qr.svg").status_code in (401, 403)                                                # sin sesion no hay QR ni clave
+        pub = c.get(f"/api/r/{slug}/menu").text; assert "pa;ss word1" not in pub and "wifi_pass" not in pub       # la clave no sale en la carta publica
+        t = c.get(O + "/tables", headers=w).json(); assert t["wifi"] == {"on": True, "ssid": "Cafe Ali"}
+        from app.extras import wifi_payload
+        assert wifi_payload("Cafe Ali", 'pa;ss:"x', "WPA", True) == 'WIFI:T:WPA;S:Cafe Ali;P:pa\\;ss\\:\\"x;H:true;;' and wifi_payload("Open", "", "nopass", False) == "WIFI:T:nopass;S:Open;;"
+        c.put(O + "/profile", json={**base, "wifi_on": False}, headers=w); assert c.get(O + "/wifi-qr.svg", headers=w).status_code == 404

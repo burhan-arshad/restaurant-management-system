@@ -51,7 +51,7 @@ document.addEventListener("click", async e => {
     else if (d.rsv) { await oapi(`/owner/reservations/${d.rsv}`, { method: "PATCH", body: { status: d.st, table_no: "" } }); loadRes() }
     else if (d.rsall) { OX.all = d.rsall == "1"; loadRes() }
     else if (d.sw) switchBranch(d.sw)
-  } catch (x) { alert(tr("aBad")) }
+  } catch (x) { alert(/wifi/.test(String(x && x.message || x)) ? tr("wfBad") : tr("aBad")) }
 });
 function extraShow(t, role) {
   if (t == "set" && role == "owner") profileCard();
@@ -69,11 +69,18 @@ async function profileCard() {
   <label class="tg"><input type="checkbox" name="delivery_on" ${p.delivery_on ? "checked" : ""}> ${tr("prDelOn")}</label>
   <label>${tr("prFee")}<input name="fee" type="number" min="0" step="0.01" value="${cents(p.delivery_fee_cents)}"></label><label>${tr("prMin")}<input name="min" type="number" min="0" step="0.01" value="${cents(p.delivery_min_cents)}"></label>
   <label class="tg"><input type="checkbox" name="reservations_on" ${p.reservations_on ? "checked" : ""}> ${tr("prResOn")}</label>
+  <div style="border-top:1px solid var(--line);padding-top:10px;display:grid;gap:8px"><b>${tr("wfH")}</b><p class="mut" style="font-size:.8rem">${tr("wfHelp")}</p>
+  <label class="tg"><input type="checkbox" name="wifi_on" ${p.wifi_on ? "checked" : ""}> ${tr("wfOn")}</label>
+  <div id="wfb" style="display:${p.wifi_on ? "grid" : "none"};gap:8px"><label>${tr("wfName")}<input name="wifi_ssid" maxlength="32" value="${esc(p.wifi_ssid || "")}"></label>
+  <label>${tr("wfSec")}<select name="wifi_sec"><option value="WPA" ${p.wifi_sec == "WPA" ? "selected" : ""}>WPA / WPA2 / WPA3</option><option value="WEP" ${p.wifi_sec == "WEP" ? "selected" : ""}>WEP</option><option value="nopass" ${p.wifi_sec == "nopass" ? "selected" : ""}>${tr("wfOpen")}</option></select></label>
+  <label>${tr("wfPass")}<input name="wifi_pass" maxlength="63" autocomplete="off" value="${esc(p.wifi_pass || "")}"></label>
+  <label class="tg"><input type="checkbox" name="wifi_hidden" ${p.wifi_hidden ? "checked" : ""}> ${tr("wfHid")}</label></div></div>
   <label>${tr("prPaper")}<select name="paper_mm"><option value="80" ${p.paper_mm == 80 ? "selected" : ""}>80 mm</option><option value="58" ${p.paper_mm == 58 ? "selected" : ""}>58 mm</option></select></label>
   <button class="btn">${tr("prSave")}</button></form>`;
+  document.getElementById("prf").wifi_on.onchange = e => document.getElementById("wfb").style.display = e.target.checked ? "grid" : "none";
   document.getElementById("prf").onsubmit = async e => {
     e.preventDefault(); const f = e.target, c = v => Math.round(parseFloat(v || 0) * 100) || 0;
-    try { await oapi("/owner/profile", { method: "PUT", body: { name: f.name.value, language: f.language.value, currency: f.currency.value, timezone: f.timezone.value, delivery_on: f.delivery_on.checked, delivery_fee_cents: c(f.fee.value), delivery_min_cents: c(f.min.value), reservations_on: f.reservations_on.checked, paper_mm: +f.paper_mm.value } }); alert(tr("prSaved")); useLang(f.language.value) || location.reload() } catch (x) { alert(tr("aBad")) }
+    try { await oapi("/owner/profile", { method: "PUT", body: { name: f.name.value, language: f.language.value, currency: f.currency.value, timezone: f.timezone.value, delivery_on: f.delivery_on.checked, delivery_fee_cents: c(f.fee.value), delivery_min_cents: c(f.min.value), reservations_on: f.reservations_on.checked, paper_mm: +f.paper_mm.value, wifi_on: f.wifi_on.checked, wifi_ssid: f.wifi_ssid.value, wifi_pass: f.wifi_sec.value == "nopass" ? "" : f.wifi_pass.value, wifi_sec: f.wifi_sec.value, wifi_hidden: f.wifi_hidden.checked } }); alert(tr("prSaved")); useLang(f.language.value) || location.reload() } catch (x) { alert(tr("aBad")) }
   }
 }
 /* ---- reservas */

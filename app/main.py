@@ -403,7 +403,7 @@ def staff_update(oid: int, body: StatusIn, bg: BackgroundTasks, r=Depends(anySta
 def tables(r=Depends(rest), db=Depends(get_db)):
     return {"tables": sorted(t.number for t in db.exec(select(DiningTable).where(DiningTable.restaurant_id == r.id)))}
 @app.get("/api/r/{slug}/owner/tables")
-def owner_tables(r=Depends(owner), db=Depends(get_db)): return {**tables(r, db), "max": r.max_tables}
+def owner_tables(r=Depends(owner), db=Depends(get_db)): return {**tables(r, db), "max": r.max_tables, "wifi": {"on": bool(r.wifi_on), "ssid": r.wifi_ssid}}
 @app.put("/api/r/{slug}/owner/tables")
 def set_tables(b: TablesIn, r=Depends(owner), db=Depends(get_db)):
     if b.count > r.max_tables: raise HTTPException(422, f"Tu plan permite hasta {r.max_tables} mesas")
@@ -412,7 +412,7 @@ def set_tables(b: TablesIn, r=Depends(owner), db=Depends(get_db)):
         if n not in cur: db.add(DiningTable(restaurant_id=r.id, number=n))
     for n, t in cur.items():
         if n > b.count: db.delete(t)
-    db.commit(); return {"tables": list(range(1, b.count + 1)), "max": r.max_tables}
+    db.commit(); return {"tables": list(range(1, b.count + 1)), "max": r.max_tables, "wifi": {"on": bool(r.wifi_on), "ssid": r.wifi_ssid}}
 
 @app.get("/api/r/{slug}/owner/staff")
 def staff_list(r=Depends(owner), db=Depends(get_db)):

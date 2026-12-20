@@ -20,9 +20,12 @@ class ProfileIn(BaseModel):
     name: str = Field(min_length=2, max_length=60); currency: str = Field(pattern="^[A-Z]{3}$"); timezone: str = Field(max_length=60); language: str = Field("en", pattern="^[a-z]{2}$")
     delivery_on: bool = False; delivery_fee_cents: int = Field(0, ge=0, le=10_000_000); delivery_min_cents: int = Field(0, ge=0, le=10_000_000)
     reservations_on: bool = False; paper_mm: int = 80
+    wifi_on: bool = False; wifi_ssid: str = Field("", max_length=32, pattern=r"^[^\x00-\x1f]*$"); wifi_pass: str = Field("", max_length=63, pattern=r"^[^\x00-\x1f]*$")
+    wifi_sec: str = Field("WPA", pattern="^(WPA|WEP|nopass)$"); wifi_hidden: bool = False
 def profile_dict(r):
     return {"name": r.name, "slug": r.slug, "currency": r.currency, "timezone": r.timezone, "language": r.language, "logo": r.logo, "delivery_on": bool(r.delivery_on), "delivery_fee_cents": r.delivery_fee_cents,
-            "delivery_min_cents": r.delivery_min_cents, "reservations_on": bool(r.reservations_on), "paper_mm": r.paper_mm, "is_branch": bool(r.branch_of)}
+            "delivery_min_cents": r.delivery_min_cents, "reservations_on": bool(r.reservations_on), "paper_mm": r.paper_mm, "is_branch": bool(r.branch_of),
+            "wifi_on": bool(r.wifi_on), "wifi_ssid": r.wifi_ssid, "wifi_pass": r.wifi_pass, "wifi_sec": r.wifi_sec, "wifi_hidden": bool(r.wifi_hidden)}
 @router.get("/api/r/{slug}/owner/profile")
 def profile_get(r=Depends(owner)): return {**profile_dict(r), "currencies": console.CURRENCIES, "languages": langs.languages()}
 @router.put("/api/r/{slug}/owner/profile")
@@ -35,7 +38,27 @@ def profile_put(b: ProfileIn, r=Depends(owner), db=Depends(get_db)):
     if b.language != r.language:  # el texto original cambia de idioma: las traducciones viejas ya no valen
         for t in db.exec(select(Translation).where(Translation.restaurant_id == r.id)).all(): db.delete(t)
     r.name = b.name.strip(); r.language = b.language; r.currency = b.currency; r.timezone = b.timezone; r.delivery_on = int(b.delivery_on); r.delivery_fee_cents = b.delivery_fee_cents; r.delivery_min_cents = b.delivery_min_cents
+    if b.wifi_on:
+        if not b.wifi_ssid.strip(): raise HTTPException(422, "wifi_name")
+        if b.wifi_sec == "WPA" and not 8 <= len(b.wifi_pass) <= 63: raise HTTPException(422, "wifi_password")
+        if b.wifi_sec == "WEP" and len(b.wifi_pass) < 5: raise HTTPException(422, "wifi_password")
+    r.wifi_on = int(b.wifi_on); r.wifi_ssid = b.wifi_ssid.strip(); r.wifi_sec = b.wifi_sec; r.wifi_pass = "" if b.wifi_sec == "nopass" else b.wifi_pass; r.wifi_hidden = int(b.wifi_hidden)
     r.reservations_on = int(b.reservations_on); r.paper_mm = b.paper_mm; db.add(r); db.commit(); return profile_dict(r)
+
+def wifi_payload(ssid, pw, sec, hidden):
+    """Texto estandar de los QR de WiFi (lo leen las camaras de iPhone y Android): WIFI:T:WPA;S:red;P:clave;H:true;;"""
+    def q(v):
+        v = re.sub(r'([\\;,:"])', r"\\\1", v)
+        return '"' + v + '"' if re.fullmatch(r"[0-9A-Fa-f]+", v) else v      # una clave solo con digitos/hex se entrecomilla
+    return f"WIFI:T:{sec};S:{q(ssid)};" + (f"P:{q(pw)};" if sec != "nopass" else "") + ("H:true;" if hidden else "") + ";"
+@router.get("/api/r/{slug}/owner/wifi-qr.svg")
+def wifi_qr(r=Depends(owner)):
+    """Solo para el propietario: la clave nunca se publica; el dueno imprime el QR desde su panel."""
+    import io, segno
+    from fastapi.responses import Response
+    if not r.wifi_on: raise HTTPException(404, "wifi_off")
+    b = io.BytesIO(); segno.make(wifi_payload(r.wifi_ssid, r.wifi_pass, r.wifi_sec, r.wifi_hidden), error="q").save(b, kind="svg", scale=10, border=2, dark="#170f2b", light="#ffffff", xmldecl=False)
+    return Response(b.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
 
 # ---------------------------------------------------------------- logo y fotos
 MIME = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
