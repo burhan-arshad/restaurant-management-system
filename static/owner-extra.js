@@ -15,14 +15,14 @@ function rawUp(path, blob, method = "POST") {
 function extraTabs(tabs, role) {
   const out = []; for (const t of tabs) {
     out.push(t);
-    if (t[0] == "ord") out.push(["res", "tRes"]);
+    if (t[0] == "ord") { out.push(["dlv", "tDlv"]); out.push(["res", "tRes"]) }
     if (role == "owner" && t[0] == "menu") out.push(["rev", "tRev"]);
     if (role == "owner" && t[0] == "tab") out.push(["br", "tBr"]);
   } return out
 }
 function extraInit(role) {
   const wrap = document.querySelector(".wrap");
-  for (const k of ["res", "rev", "br"]) { const s = document.createElement("section"); s.dataset.tab = k; s.hidden = true; s.id = "x-" + k; wrap.append(s) }
+  for (const k of ["res", "rev", "br", "dlv"]) { const s = document.createElement("section"); s.dataset.tab = k; s.hidden = true; s.id = "x-" + k; wrap.append(s) }
   OX.sections = true;
   if (RINFO && RINFO.logo) { const b = document.querySelector(".brand"); b.insertAdjacentHTML("afterbegin", `<img src="${logoUrl()}" alt="" style="height:38px;max-width:120px;object-fit:contain;border-radius:8px;display:block;margin-bottom:6px">`) }
   if (role == "owner") oapi("/owner/branches").then(b => {
@@ -55,7 +55,7 @@ document.addEventListener("click", async e => {
 });
 function extraShow(t, role) {
   if (t == "set" && role == "owner") profileCard();
-  if (t == "res") loadRes(); if (t == "rev" && role == "owner") loadRev(); if (t == "br" && role == "owner") loadBr();
+  if (t == "dlv") dlvLoad(role); if (t == "res") loadRes(); if (t == "rev" && role == "owner") loadRev(); if (t == "br" && role == "owner") loadBr();
 }
 /* ---- datos del restaurante */
 async function profileCard() {

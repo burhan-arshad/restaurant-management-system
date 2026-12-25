@@ -96,6 +96,7 @@
                             <option value="kitchen" data-i="roleK"></option>
                             <option value="cashier" data-i="roleC"></option>
                             <option value="waiter" data-i="roleW"></option>
+                            <option value="rider" data-i="roleR"></option>
                         </select><button class="btn" data-i="addP"></button>
                     </form>
                     <p class="mut" style="font-size:.8rem;margin-top:10px" data-i="cashierNote"></p>
@@ -152,7 +153,10 @@
         </form>
     </dialog>
     <script src="/static/common.js"></script>
+    <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+    <script src="/static/vendor/leaflet/leaflet.js"></script>
     <script src="/static/owner-extra.js"></script>
+    <script src="/static/delivery-admin.js"></script>
     <script>
         ap(); langBox();
         if (location.hash.startsWith("#imp=")) { localStorage.setItem("tok-" + SLUG, location.hash.slice(5)); history.replaceState(null, "", location.pathname + "#over") }
@@ -360,8 +364,8 @@
         $("#wkb").addEventListener("click", async e => { const t = e.target; if (t.dataset.wr) { const [i, id] = t.dataset.wr.split(",").map(Number); WK.days[i] = WK.days[i].filter(x => x != id); drawWeekly() } else if (t.dataset.wa != null) { const i = +t.dataset.wa, id = +$("#wks" + i).value; if (id && !WK.days[i].includes(id)) WK.days[i].push(id); drawWeekly() } else if (t.dataset.wc != null) { const src = WK.days[+t.dataset.wc]; WK.days = WK.days.map(() => [...src]); drawWeekly() } else if (t.id == "wksv") { try { await api("/owner/weekly", { method: "PUT", body: { enabled: $("#wkon").checked, days: WK.days } }, 1); WK.enabled = $("#wkon").checked; alert(tr("saved")) } catch (x) { alert(x.status == 402 ? tr("wkNA") : tr("err")) } } });
         $("#wkb").addEventListener("change", e => { if (e.target.id == "wkon") WK.enabled = e.target.checked });
         async function go() {
-            ROLEV = roleOf(); await loadInfo(); if (window.extraInit) extraInit(ROLEV); if (ROLEV == "owner") { try { SUB = await api("/owner/subscription", {}, 1) } catch (e) { } } if (ROLEV == "waiter" || ROLEV == "kitchen") return location.replace(`/r/${SLUG}/${ROLEV}`);
-            TABS = ROLEV == "cashier" ? [["live", "tLive"], ["ord", "tOrd"]] : [["over", "tOver"], ["live", "tLive"], ["ord", "tOrd"], ["day", "dTab"], ["inv", "tInv"], ["menu", "tMenu"], ["tab", "tTab"], ["team", "tTeam"], ["set", "tSet"]]; if (SUB && SUB.features) TABS = TABS.filter(([k]) => !((k == "day" && !SUB.features.cash_close) || (k == "inv" && !SUB.features.invoices))); if (SUB && SUB.features && !SUB.features.team_roles) document.querySelectorAll("#sf [name=r] option").forEach(o => { if (o.value != "kitchen") o.remove() });
+            ROLEV = roleOf(); await loadInfo(); if (window.extraInit) extraInit(ROLEV); if (ROLEV == "owner") { try { SUB = await api("/owner/subscription", {}, 1) } catch (e) { } } if (ROLEV == "waiter" || ROLEV == "kitchen" || ROLEV == "rider") return location.replace(`/r/${SLUG}/${ROLEV}`);
+            TABS = ROLEV == "cashier" ? [["live", "tLive"], ["ord", "tOrd"]] : [["over", "tOver"], ["live", "tLive"], ["ord", "tOrd"], ["day", "dTab"], ["inv", "tInv"], ["menu", "tMenu"], ["tab", "tTab"], ["team", "tTeam"], ["set", "tSet"]]; if (SUB && SUB.features) TABS = TABS.filter(([k]) => !((k == "day" && !SUB.features.cash_close) || (k == "inv" && !SUB.features.invoices) || (k == "dlv" && !SUB.features.delivery))); if (SUB && SUB.features && !SUB.features.team_roles) document.querySelectorAll("#sf [name=r] option").forEach(o => { if (o.value != "kitchen") o.remove() }); if (SUB && SUB.features && !SUB.features.delivery) document.querySelectorAll("#sf [name=r] option[value=rider]").forEach(o => o.remove());
             if (window.extraTabs) TABS = extraTabs(TABS, ROLEV);
             $("#tabs").innerHTML = TABS.map(([k, l]) => `<button data-t="${k}">${tr(l)}</button>`).join("");
             if (ROLEV == "cashier" && !location.hash) TAB = "live"; $("#app").hidden = false; $("#out").hidden = false; showTab(TAB);

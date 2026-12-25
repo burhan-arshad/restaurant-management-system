@@ -61,7 +61,7 @@ def csv_safe(v):  # evita formulas en Excel (=, +, -, @) con datos escritos por 
     return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
 
 CSP = ("default-src 'self'; script-src 'self' 'nonce-{n}' 'wasm-unsafe-eval' blob: https://www.gstatic.com; script-src-attr 'none'; "
-       "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob: https://www.gstatic.com; "
+       "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.tile.openstreetmap.org; connect-src 'self' data: blob: https://www.gstatic.com; "
        "worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'none'; form-action 'self'")
 UPLOAD = re.compile(r"^/api/.*/(proofs|proof|model|image|logo|menu/import|menu/photo)$")
 
@@ -78,7 +78,7 @@ class Guard:
         cap = storage.MAX_MODEL + 1024 if UPLOAD.match(path) else 256 * 1024
         headers = dict(scope["headers"]); size = [0]
         nonce = secrets.token_urlsafe(16); scope["csp_nonce"] = nonce  # un valor nuevo por peticion: solo los <script> que pone el servidor se ejecutan
-        extra = [(b"x-content-type-options", b"nosniff"), (b"x-frame-options", b"SAMEORIGIN"), (b"referrer-policy", b"same-origin"), (b"content-security-policy", CSP.format(n=nonce).encode())]
+        extra = [(b"x-content-type-options", b"nosniff"), (b"x-frame-options", b"SAMEORIGIN"), (b"referrer-policy", b"same-origin"), (b"permissions-policy", b"geolocation=(self), camera=(), microphone=()"), (b"content-security-policy", CSP.format(n=nonce).encode())]
         if os.getenv("ENV") == "production": extra.append((b"strict-transport-security", b"max-age=31536000"))
         if path.startswith("/api/"): extra.append((b"cache-control", b"no-store"))
         guess = GUESS.match(path) is not None; gk = _guess_key(scope) if guess else None

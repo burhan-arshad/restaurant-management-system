@@ -897,3 +897,81 @@ def test_wifi_qr_is_optional_and_private():
         from app.extras import wifi_payload
         assert wifi_payload("Cafe Ali", 'pa;ss:"x', "WPA", True) == 'WIFI:T:WPA;S:Cafe Ali;P:pa\\;ss\\:\\"x;H:true;;' and wifi_payload("Open", "", "nopass", False) == "WIFI:T:nopass;S:Open;;"
         c.put(O + "/profile", json={**base, "wifi_on": False}, headers=w); assert c.get(O + "/wifi-qr.svg", headers=w).status_code == 404
+
+def test_riders_assignment_live_location_confirmation_and_stripe(monkeypatch):
+    import app.main as mm, app.delivery as dl; mm.HITS.clear()
+    calls = []
+    def fake_stripe(key, method, path, data=None, check=False):
+        calls.append((method, path, data))
+        if path == "/v1/balance": return {}
+        if method == "POST": return {"id": "cs_test_1", "url": "https://checkout.stripe.com/c/pay/cs_test_1"}
+        return {"payment_status": paid_state[0], "amount_total": paid_state[1], "currency": "pkr"}
+    paid_state = ["unpaid", 0]; monkeypatch.setattr(dl, "stripe_call", fake_stripe)
+    with TestClient(app) as c:
+        mm.HITS.clear(); w = tok(c, "owner", "admin123"); O = f"{S}/owner"
+        m = c.get(f"{S}/menu").json(); it = next(i for k in m["categories"] for i in k["items"] if i.get("available", True) and i["name"] in ("Hamburguesa de pollo", "Lahmacun", "Rollo de pollo")); line = [{"item_id": it["id"], "qty": 1, "options": pick(it)}]
+        c.put(O + "/profile", json={"name": "Star Kebab", "currency": "PKR", "timezone": "Asia/Karachi", "delivery_on": True, "delivery_fee_cents": 200, "delivery_min_cents": 0, "reservations_on": True, "paper_mm": 58}, headers=w)
+        d = c.get(O + "/delivery", headers=w).json(); assert d["stripe_on"] is False and d["stripe_set"] is False
+        # online sin Stripe configurado: no se puede
+        base = {"customer_name": "Zed", "channel": "delivery", "phone": "0300111222", "address": "Calle 1, casa 2", "lat": 24.86, "lng": 67.0, "lines": line}
+        assert c.post(f"{S}/orders", json={**base, "payment_method": "online"}).status_code == 422
+        assert c.put(O + "/delivery", json={"stripe_on": True, "stripe_key": "nope"}, headers=w).status_code == 422
+        ok = c.put(O + "/delivery", json={"stripe_on": True, "stripe_key": "sk_test_" + "a" * 30, "rest_lat": 24.85, "rest_lng": 67.01}, headers=w).json()
+        import json as _j; assert ok["stripe_on"] and ok["stripe_set"] and ("a" * 30) not in _j.dumps(ok)  # la clave nunca vuelve al navegador
+        assert c.post(f"{S}/orders", json={**base, "payment_method": "online", "channel": "takeaway"}).status_code == 422
+        assert c.post(f"{S}/orders", json={**base, "lat": 999}).status_code == 422
+        # rider: se crea, solo ve lo suyo
+        assert c.post(O + "/staff", json={"username": "rider_ali", "password": "Moto-segura-77", "role": "rider"}, headers=w).status_code == 201
+        assert c.post(O + "/staff", json={"username": "rider_bob", "password": "Moto-segura-78", "role": "rider"}, headers=w).status_code == 201
+        ra = tok(c, "rider_ali", "Moto-segura-77"); rb = tok(c, "rider_bob", "Moto-segura-78"); k = tok(c, "cocina", "cocina123")
+        assert c.get(f"{S}/staff/orders", headers=ra).status_code == 403 and c.get(O + "/deliveries", headers=ra).status_code == 403
+        # pedido con pago online: la cocina no lo ve hasta que se pague
+        oo = c.post(f"{S}/orders", json={**base, "payment_method": "online"}); assert oo.status_code == 201, oo.text; o = oo.json(); code = o["track_code"]
+        assert all(x["number"] != o["number"] for x in c.get(f"{S}/staff/orders", headers=k).json())
+        assert c.post(f"{S}/track/{code}/pay").json()["url"].startswith("https://checkout.stripe.com/")
+        sent = next(x for x in calls if x[0] == "POST")[2]; assert sent["line_items[0][price_data][currency]"] == "pkr" and sent["line_items[0][price_data][unit_amount]"] == o["total_cents"]
+        assert c.post(f"{S}/track/{code}/pay/verify").json() == {"paid": False}
+        paid_state[:] = ["paid", o["total_cents"] + 1]; assert c.post(f"{S}/track/{code}/pay/verify").json() == {"paid": False}  # importe distinto: no se acepta
+        paid_state[:] = ["paid", o["total_cents"]]; assert c.post(f"{S}/track/{code}/pay/verify").json() == {"paid": True}
+        t = c.get(f"{S}/track/{code}").json(); assert t["paid"] and t["delivery"]["dstatus"] == "" and t["delivery"]["cust"] == {"lat": 24.86, "lng": 67.0} and "rider_id" not in t and "stripe_session" not in t
+        assert any(x["number"] == o["number"] for x in c.get(f"{S}/staff/orders", headers=k).json())
+        oid = next(x["id"] for x in c.get(O + "/deliveries", headers=w).json()["orders"] if x["number"] == o["number"])
+        # asignar
+        ri = {x["username"]: x["id"] for x in c.get(O + "/riders", headers=w).json()}; assert set(ri) >= {"rider_ali", "rider_bob"}
+        assert c.post(O + f"/orders/{oid}/assign", json={"rider_id": 99999}, headers=w).status_code == 404
+        assert c.post(O + f"/orders/{oid}/assign", json={"rider_id": ri["rider_ali"]}, headers=w).status_code == 200
+        assert [x["id"] for x in c.get(f"{S}/rider/orders", headers=ra).json()] == [oid] and c.get(f"{S}/rider/orders", headers=rb).json() == []
+        assert c.post(f"{S}/rider/orders/{oid}/pickup", headers=rb).status_code == 404                       # no es suyo
+        assert c.post(f"{S}/rider/orders/{oid}/pickup", headers=ra).status_code == 409   # cocina no lo tiene listo
+        t = c.get(f"{S}/track/{code}").json()["delivery"]; assert t["dstatus"] == "assigned" and t["rider_name"] == "rider_ali" and t["total_min"] == t["kitchen_left_min"] + 15 and not t["eta_from_rider"] and t["rider"] is None
+        assert c.post(f"{S}/rider/orders/{oid}/eta", json={"minutes": 25}, headers=ra).status_code == 200
+        t = c.get(f"{S}/track/{code}").json()["delivery"]; assert t["travel_min"] == 25 and t["eta_from_rider"] and t["total_min"] == t["kitchen_left_min"] + 25
+        # la cocina no puede cerrar un pedido con repartidor
+        assert c.patch(f"{S}/staff/orders/{oid}", json={"status": "done"}, headers=k).status_code == 409
+        for s in ("preparing", "ready"): assert c.patch(f"{S}/staff/orders/{oid}", json={"status": s}, headers=k).status_code == 200
+        assert c.post(f"{S}/rider/location", json={"lat": 24.9, "lng": 67.1, "acc": 12}, headers=ra).status_code == 200
+        assert c.get(f"{S}/track/{code}").json()["delivery"]["rider"] is None                               # aun no recogio: no se comparte su posicion
+        assert c.post(f"{S}/rider/orders/{oid}/pickup", headers=ra).status_code == 200
+        t = c.get(f"{S}/track/{code}").json()["delivery"]; assert t["dstatus"] == "picked" and t["rider"]["lat"] == 24.9 and t["rider"]["age_s"] < 5 and t["total_min"] == t["travel_min"] <= 25
+        assert c.post(f"{S}/rider/location", json={"lat": 91, "lng": 0}, headers=ra).status_code == 422
+        assert c.post(O + f"/orders/{oid}/assign", json={"rider_id": ri["rider_bob"]}, headers=w).status_code == 409   # ya va en camino
+        assert c.post(f"{S}/track/{code}/received", json={"ok": True}).status_code == 409                         # aun no entregado
+        assert c.post(f"{S}/rider/orders/{oid}/delivered", headers=rb).status_code == 404
+        assert c.post(f"{S}/rider/orders/{oid}/delivered", headers=ra).status_code == 200
+        t = c.get(f"{S}/track/{code}").json(); assert t["status"] == "done" and t["delivery"]["dstatus"] == "delivered" and t["delivery"]["rider"] is None and t["can_review"]
+        assert c.get(f"{S}/rider/orders", headers=ra).json() == []
+        assert c.post(f"{S}/track/{code}/received", json={"ok": True}).status_code == 200 and c.get(f"{S}/track/{code}").json()["delivery"]["cust_ok"] == 1
+        # contra reembolso: el cobro se registra al entregar
+        o2 = c.post(f"{S}/orders", json={**base, "customer_name": "Cod"}).json(); oid2 = next(x["id"] for x in c.get(O + "/deliveries", headers=w).json()["orders"] if x["number"] == o2["number"])
+        assert c.post(O + f"/orders/{oid2}/assign", json={"rider_id": ri["rider_bob"]}, headers=w).status_code == 200
+        for s in ("preparing", "ready"): c.patch(f"{S}/staff/orders/{oid2}", json={"status": s}, headers=k)
+        ro = c.get(f"{S}/rider/orders", headers=rb).json()[0]; assert ro["to_collect_cents"] == o2["total_cents"] and not ro["paid"]
+        assert c.post(f"{S}/rider/orders/{oid2}/pickup", headers=rb).status_code == 200 and c.post(f"{S}/rider/orders/{oid2}/delivered", headers=rb).status_code == 200
+        assert c.get(f"{S}/track/{o2['track_code']}").json()["paid"] is True
+        assert c.post(f"{S}/track/{o2['track_code']}/received", json={"ok": False}).status_code == 200
+        assert any(x["number"] == o2["number"] and x["cust_ok"] == 2 for x in c.get(O + "/deliveries", headers=w).json()["orders"])   # el problema queda visible para el cajero
+        # el cajero puede cerrar a mano; desasignar
+        o3 = c.post(f"{S}/orders", json={**base, "customer_name": "Man"}).json(); oid3 = next(x["id"] for x in c.get(O + "/deliveries", headers=w).json()["orders"] if x["number"] == o3["number"])
+        assert c.post(O + f"/orders/{oid3}/assign", json={"rider_id": ri["rider_ali"]}, headers=w).status_code == 200 and c.post(O + f"/orders/{oid3}/assign", json={"rider_id": 0}, headers=w).status_code == 200
+        assert c.get(f"{S}/rider/orders", headers=ra).json() == []
+        assert c.post(O + f"/orders/{oid3}/delivered", headers=w).status_code == 200 and c.get(f"{S}/track/{o3['track_code']}").json()["paid"]

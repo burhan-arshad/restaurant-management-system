@@ -74,7 +74,7 @@ class OrderIn(BaseModel):
     channel: str = Field(pattern="^(table|takeaway|delivery)$"); table_no: str = Field("", max_length=10)
     phone: str = Field("", max_length=30); address: str = Field("", max_length=250); request_id: str = Field("", pattern=r"^[A-Za-z0-9_-]{0,40}$")
     customer_name: str = Field(min_length=1, max_length=40); note: str = Field("", max_length=200); tip_cents: int = Field(0, ge=0, le=100_000_000)
-    payment_method: str = Field("cash", pattern="^(cash|card_counter)$")
+    payment_method: str = Field("cash", pattern="^(cash|card_counter|online)$"); lat: float | None = Field(None, ge=-90, le=90); lng: float | None = Field(None, ge=-180, le=180)
     lines: list[LineIn] = Field(min_length=1, max_length=30)
 class LoginIn(BaseModel): username: str = Field(max_length=40); password: str = Field(max_length=100); code: str = Field("", max_length=20)
 class ItemIn(BaseModel):
@@ -97,7 +97,7 @@ class SignupIn(BaseModel):
     currency: str = Field(pattern="^[A-Z]{3}$"); timezone: str = Field("UTC", max_length=60); language: str = Field("en", pattern="^[a-z]{2}$")
     contact_name: str = Field("", max_length=60); phone: str = Field("", max_length=30); city: str = Field("", max_length=60); agent_code: str = Field("", max_length=20)
 class StaffIn(BaseModel):
-    username: str = Field(min_length=3, max_length=60, pattern=r"^[A-Za-z0-9_.-]+$"); password: str = Field(min_length=8, max_length=100); role: str = Field(pattern="^(cashier|waiter|kitchen)$")
+    username: str = Field(min_length=3, max_length=60, pattern=r"^[A-Za-z0-9_.-]+$"); password: str = Field(min_length=8, max_length=100); role: str = Field(pattern="^(cashier|waiter|kitchen|rider)$")
 class PwIn(BaseModel): password: str = Field(min_length=8, max_length=100)
 class DayOpenIn(BaseModel): opening_cash_cents: int = Field(0, ge=0, le=10_000_000)
 class DayCloseIn(BaseModel): counted_cash_cents: int = Field(ge=0, le=10_000_000); notes: str = Field("", max_length=300); force: bool = False
@@ -200,7 +200,7 @@ def menu(lang: str = "", r=Depends(rest), db=Depends(get_db)):
     rt = {x[0]: (round(float(x[1]), 1), x[2]) for x in db.exec(select(Review.item_id, func.avg(Review.rating), func.count(Review.id)).where(Review.restaurant_id == r.id).group_by(Review.item_id)).all()}
     fx = billing.features(db, r)
     info = {"name": r.name, "slug": r.slug, "extra_item_pct": r.extra_item_pct, "open": is_active(r), "features": fx, "currency": r.currency, "language": r.language, "logo": r.logo, "timezone": r.timezone,
-            "delivery": {"on": bool(r.delivery_on) and fx["delivery"], "fee_cents": r.delivery_fee_cents, "min_cents": r.delivery_min_cents}, "reservations": bool(r.reservations_on) and fx["reservations"], "paper_mm": r.paper_mm}
+            "delivery": {"on": bool(r.delivery_on) and fx["delivery"], "fee_cents": r.delivery_fee_cents, "min_cents": r.delivery_min_cents, "online": bool(r.stripe_on and r.stripe_key)}, "reservations": bool(r.reservations_on) and fx["reservations"], "paper_mm": r.paper_mm}
     return langs.localize(db, r, lang[:2].lower(), {"restaurant": info, "weekly": weekly_state(db, r), "categories": [{"id": c.id, "name": c.name, "name_en": c.name_en, "items": [{**i.model_dump(**({} if fx["ar_3d"] else {"exclude": {"model"}})), "rating": rt.get(i.id, (0, 0))[0] if fx["reviews"] else 0, "rating_n": rt.get(i.id, (0, 0))[1] if fx["reviews"] else 0, "groups": grp(i)} for i in items if i.category_id == c.id]} for c in cats]})
 
 def eta_minutes(units, pct):  # el plato mas lento + un % del resto (se cocinan en paralelo)
@@ -266,12 +266,14 @@ def create_order(body: OrderIn, request: Request, bg: BackgroundTasks, r=Depends
         if len(body.phone.strip()) < 6 or len(body.address.strip()) < 5: raise HTTPException(422, "delivery_data")
         if subtotal < r.delivery_min_cents: raise HTTPException(422, "delivery_min")
         fee = r.delivery_fee_cents
-    ensure_day(db, r); day = local_today(r); eta = etaof(lines, r) + (15 if body.channel == "delivery" else 0)
+    if body.payment_method == "online" and not (body.channel == "delivery" and r.stripe_on and r.stripe_key): raise HTTPException(422, "online_off")
+    ensure_day(db, r); day = local_today(r); eta = etaof(lines, r)
     for _ in range(5):  # numero de pedido: unico por restaurante y dia, reintento si hay colision
         n = (db.exec(select(func.max(Order.number)).where(Order.restaurant_id == r.id, Order.day == day)).one() or 0) + 1
         o = Order(restaurant_id=r.id, day=day, number=n, track_code=secrets.token_urlsafe(6), channel=body.channel, table_no=body.table_no.strip(), customer_name=body.customer_name.strip(),
                   note=body.note.strip(), payment_method=body.payment_method, tip_cents=body.tip_cents, eta_minutes=eta, total_cents=subtotal + fee,
-                  phone=body.phone.strip(), address=body.address.strip(), delivery_fee_cents=fee, request_id=body.request_id or None)
+                  phone=body.phone.strip(), address=body.address.strip(), delivery_fee_cents=fee, request_id=body.request_id or None,
+                  cust_lat=body.lat if body.channel == "delivery" else None, cust_lng=body.lng if body.channel == "delivery" else None)
         try: db.add(o); db.commit(); break
         except IntegrityError: db.rollback()
     else: raise HTTPException(503, "Intentalo de nuevo")
@@ -300,16 +302,17 @@ def staff_modify(oid: int, b: LinesIn, bg: BackgroundTasks, r=Depends(floor_), d
     if o.paid or o.status in ("done", "cancelled"): raise HTTPException(409, "El pedido ya no se puede modificar")
     replace_lines(db, r, o, b.lines, bg); return {"ok": True, "eta_minutes": o.eta_minutes, "total_cents": o.total_cents}
 
-def pack(o, lines): return {**o.model_dump(exclude={"restaurant_id"}), "lines": [{"name": l.name, "name_en": l.name_en, "item_id": l.item_id, "option_ids": [x.get("id") for x in json.loads(l.options or "[]")], "qty": l.qty, "price_cents": l.price_cents, "options": [x["name"] for x in json.loads(l.options or "[]")], "options_en": [x.get("name_en") for x in json.loads(l.options or "[]")]} for l in lines if l.order_id == o.id]}
+def pack(o, lines): return {**o.model_dump(exclude={"restaurant_id", "stripe_session"}), "lines": [{"name": l.name, "name_en": l.name_en, "item_id": l.item_id, "option_ids": [x.get("id") for x in json.loads(l.options or "[]")], "qty": l.qty, "price_cents": l.price_cents, "options": [x["name"] for x in json.loads(l.options or "[]")], "options_en": [x.get("name_en") for x in json.loads(l.options or "[]")]} for l in lines if l.order_id == o.id]}
 @app.get("/api/r/{slug}/track/{code}")
 def track(code: str, r=Depends(rest), db=Depends(get_db)):
     o = db.exec(select(Order).where(Order.restaurant_id == r.id, Order.track_code == code)).first()
     if not o: raise HTTPException(404, "Pedido no encontrado")
     d = pack(o, db.exec(select(OrderLine).where(OrderLine.order_id == o.id)).all()); d.pop("id"); d.pop("request_id", None)
     d["reviews"] = {str(x.item_id): x.rating for x in db.exec(select(Review).where(Review.order_id == o.id)).all()}; d["can_review"] = o.status in ("ready", "done"); d["currency"] = r.currency
-    return d
+    from .delivery import track_extra
+    return track_extra(db, r, o, d)
 
-ROLE_PAGE = {"owner": "admin", "cashier": "admin", "waiter": "waiter", "kitchen": "kitchen"}
+ROLE_PAGE = {"owner": "admin", "cashier": "admin", "waiter": "waiter", "kitchen": "kitchen", "rider": "rider"}
 def finish_login(db, request, r, u, code):  # comun a los dos logins; la contrasena ya esta comprobada
     if r.status in billing.LOCKED: raise HTTPException(403, "pending_approval" if r.status == "pending" else "blocked")
     if u.role != "owner" and not is_active(r): raise HTTPException(403, "Suscripcion inactiva")
@@ -384,7 +387,7 @@ def cancel_order(code: str, bg: BackgroundTasks, r=Depends(rest), db=Depends(get
 
 @app.get("/api/r/{slug}/staff/orders")
 def staff_orders(r=Depends(anyStaff), db=Depends(get_db)):
-    os_ = db.exec(select(Order).where(Order.restaurant_id == r.id, Order.status.in_(["new", "preparing", "ready"])).order_by(Order.id)).all()
+    os_ = [o for o in db.exec(select(Order).where(Order.restaurant_id == r.id, Order.status.in_(["new", "preparing", "ready"])).order_by(Order.id)).all() if o.paid or o.payment_method != "online"]  # pago online pendiente: la cocina no cocina hasta que se cobre
     ls = db.exec(select(OrderLine).where(OrderLine.order_id.in_([o.id for o in os_]))).all() if os_ else []
     return [pack(o, ls) for o in os_]
 @app.get("/api/r/{slug}/staff/orders/{oid}")
@@ -396,6 +399,7 @@ def staff_order(oid: int, r=Depends(anyStaff), db=Depends(get_db)):
 def staff_update(oid: int, body: StatusIn, bg: BackgroundTasks, r=Depends(anyStaff), db=Depends(get_db)):
     o = db.get(Order, oid)
     if not o or o.restaurant_id != r.id: raise HTTPException(404)
+    if body.status == "done" and o.channel == "delivery" and o.rider_id and o.dstatus != "delivered": raise HTTPException(409, "rider_delivers")  # lo cierra el repartidor (o el cajero)
     set_status(o, body.status)
     db.add(o); db.commit(); bg.add_task(hub.pub, f"k:{r.id}"); bg.add_task(hub.pub, f"t:{o.track_code}"); return {"ok": True}
 
@@ -423,6 +427,7 @@ def staff_add(b: StaffIn, r=Depends(owner), db=Depends(get_db)):
     if db.exec(select(User).where(User.restaurant_id == r.id, func.lower(User.username) == b.username.lower())).first(): raise HTTPException(409, "Ese usuario ya existe")
     team = db.exec(select(User).where(User.restaurant_id == r.id, User.role != "owner")).all()
     if b.role in ("cashier", "waiter"): need_feat(db, r, "team_roles")
+    if b.role == "rider": need_feat(db, r, "delivery")
     if b.role == "cashier" and any(u.role == "cashier" for u in team): raise HTTPException(409, "Ya existe un cajero")
     if len(team) >= r.max_staff: raise HTTPException(422, f"Tu plan permite hasta {r.max_staff} cuentas de equipo")
     db.add(User(restaurant_id=r.id, username=b.username, password_hash=hp(b.password), role=b.role)); db.commit(); return {"ok": True}
@@ -912,6 +917,8 @@ def home(request: Request): return page(request, "home.html")
 def page_menu(request: Request, slug: str): return page(request, "index.html", slug)
 @app.get("/r/{slug}/kitchen")
 def page_kitchen(request: Request, slug: str): return page(request, "kitchen.html", slug)
+@app.get("/r/{slug}/rider")
+def page_rider(request: Request, slug: str): return page(request, "rider.html", slug)
 @app.get("/r/{slug}/admin")
 def page_admin(request: Request, slug: str): return page(request, "admin.html", slug)
 @app.get("/signup")
@@ -924,6 +931,8 @@ console.send_mail = lambda *a: send_mail(*a)
 app.include_router(console.router)
 from . import extras  # noqa: E402  (usa las dependencias definidas arriba)
 app.include_router(extras.router)
+from . import delivery  # noqa: E402
+app.include_router(delivery.router)
 app.include_router(langs.router)
 from . import menuimport
 app.include_router(menuimport.router)

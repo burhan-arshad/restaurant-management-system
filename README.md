@@ -181,3 +181,16 @@ New plan features (each can be switched per plan by the platform admin): 3D/AR, 
 ### v1.6.0 — optional WiFi QR
 Settings > WiFi: name, password, security, hidden. When enabled, every card in Tables shows two QR codes: "1 · Join WiFi" and "2 · Open the menu". The WiFi QR is created only for the owner (`/api/r/{slug}/owner/wifi-qr.svg`, needs login) and the password is never in a public page. A single QR cannot both join WiFi and open a website; for auto-opening the menu after joining, set a captive portal / redirect on the router.
 Migration 0014 adds the columns.
+
+## v1.7.0 — Delivery riders, live tracking, online payment
+
+- **New role `rider`** (Team tab → Rider). Pro plan only (needs the `delivery` feature). A rider sees only the orders assigned to him at `/r/<slug>/rider`.
+- **Customer** (delivery order from the restaurant's QR/link): name, phone, address, optional **GPS pin** ("Share my location"), pay **cash on delivery** or **online (card, Stripe)**.
+- **Owner / cashier** → new **Delivery** tab: all delivery orders, assign / unassign a rider, mark delivered by hand, map with riders and customers. Online-paid orders can only be assigned once paid, and the kitchen does not see them until they are paid.
+- **Rider page**: Call, Navigate (opens Google Maps), sets his own travel time, "Picked up" (only when the kitchen marked it ready), "Delivered". His phone shares its live position (only while he has active orders and the page is open).
+- **Customer tracking**: kitchen time + rider time (his own estimate, or 15 min by default), live map (customer, restaurant, rider) once the rider picked it up, then "Did you receive your order?" (Yes / There is a problem). A reported problem shows in red in the Delivery tab. COD orders are marked paid when the rider presses Delivered. Reviews open as before.
+- **Stripe**: each restaurant pastes its own secret key in Delivery → Delivery settings (stored encrypted with `SECRET`, like the Gemini keys). Checkout page by Stripe; the server verifies the payment and the amount before marking the order paid. No webhook needed. Unpaid online orders are cancelled after 45 min.
+- **Maps**: Leaflet (bundled in `static/vendor/leaflet`) + OpenStreetMap tiles. No API key. CSP `img-src` allows `https://*.tile.openstreetmap.org`; `Permissions-Policy` allows geolocation for the site.
+- Migration `0015_riders`. New files: `app/delivery.py`, `static/rider.html`, `static/delivery.js`, `static/delivery-admin.js`. Service worker cache `starops-v7`. Tests: 26 (SQLite and PostgreSQL).
+- Limits: a web page cannot track in the background — the rider must keep the page open (screen on). A native app would be needed for real background tracking. OpenStreetMap's public tile server is for light use; for many restaurants switch to a paid tile provider.
+- v1.7.1: map tiles now send the site as Referer (`referrerPolicy: "origin"`), which OpenStreetMap requires (the global `Referrer-Policy: same-origin` header made it answer 403 "Access blocked"); rider "Picked up" button text colour fixed (CSS class clash with `.big`); service worker cache `starops-v8`.

@@ -7,6 +7,7 @@
   <meta name="theme-color" content="#170f2b">
   <title>Menu</title>
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
 </head>
 
 <body>
@@ -79,6 +80,8 @@
   <script type="module" src="/static/vendor/model-viewer.min.js"></script>
   <script src="/static/common.js"></script>
   <script src="/static/menu-extra.js"></script>
+  <script src="/static/vendor/leaflet/leaflet.js"></script>
+  <script src="/static/delivery.js"></script>
   <script>
     const canCall = () => TB && !(M && M.restaurant.features && M.restaurant.features.table_alerts === false);
     const TB = (location.pathname.match(/\/t\/(\d+)/) || [])[1] || new URLSearchParams(location.search).get("t"), TBL = [];
@@ -170,12 +173,12 @@
       const f = new FormData(e.target), nm = f.get("nm").trim(); if (!nm) return; $("#send").disabled = true; localStorage.cname = nm;
       try {
         const ch = TB ? "table" : f.get("ch"), body = { channel: ch, table_no: TB || (ch == "table" ? f.get("tb") : ""), customer_name: nm, note: f.get("no"), payment_method: f.get("pm"), tip_cents: tipC(), lines: cart.map(l => ({ item_id: l.item_id, qty: l.qty, options: l.opts })), request_id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2)).slice(0, 40) };
-        if (ch == "delivery") { body.phone = f.get("ph").trim(); body.address = f.get("ad").trim(); if (body.phone.length < 6 || body.address.length < 5) { $("#ce").textContent = t("dneed"); $("#send").disabled = false; return } }
+        if (ch == "delivery") { body.phone = f.get("ph").trim(); body.address = f.get("ad").trim(); if (DV.lat != null) { body.lat = DV.lat; body.lng = DV.lng } if (body.phone.length < 6 || body.address.length < 5) { $("#ce").textContent = t("dneed"); $("#send").disabled = false; return } }
         let r; try { r = await api("/orders", { method: "POST", body }) } catch (x) {
           if (x.status) throw x;  // sin conexion: se guarda en el telefono y se envia solo al volver
           PEND = [...PEND, body]; localStorage.setItem("pend-" + SLUG, JSON.stringify(PEND)); cart = []; TIP = "0"; $("#co").close(); render(); pendBar(); $("#send").disabled = false; return
         }
-        localStorage.setItem("trk-" + SLUG, r.track_code); if ("Notification" in window && Notification.permission == "default") Notification.requestPermission(); cart = []; TIP = "0"; $("#co").close(); showTrack()
+        localStorage.setItem("trk-" + SLUG, r.track_code); if (body.payment_method == "online") { try { const pp = await api(`/track/${r.track_code}/pay`, { method: "POST" }); location.href = pp.url; return } catch (x) { } } if ("Notification" in window && Notification.permission == "default") Notification.requestPermission(); cart = []; TIP = "0"; $("#co").close(); showTrack()
       } catch (x) { $("#ce").textContent = x.detail == "delivery_min" ? t("dminE").replace("{m}", eur(M.restaurant.delivery.min_cents)) : x.detail == "delivery_data" ? t("dneed") : t("err") } $("#send").disabled = false
     };
     function notify(o) { try { navigator.vibrate && navigator.vibrate([300, 150, 300]); const a = new AudioContext(), x = a.createOscillator(); x.connect(a.destination); x.frequency.value = 880; x.start(); setTimeout(() => x.stop(), 250) } catch (e) { } document.title = "✓ #" + o.number; if ("Notification" in window && Notification.permission == "granted") new Notification(t("ready"), { body: "#" + o.number }) }
@@ -185,8 +188,8 @@
       let prev = null; const draw = async () => {
         try {
           const o = await api("/track/" + code); const was = prev; prev = o.status; if (was && was != "ready" && o.status == "ready") notify(o); const s = ["new", "preparing", "ready", "done"].indexOf(o.status);
-          $("#view").innerHTML = `<main style="padding-top:10px">${o.status == "ready" ? `<div class="card" style="border-color:var(--pist);text-align:center;margin-bottom:12px;font-weight:900;font-size:1.2rem">${t("ready")}</div>` : ""}<div class="card" style="text-align:center"><p class="mut">${t("pn")}</p><div class="big">#${o.number}</div><div class="steps">${[0, 1, 2, 3].map(i => `<i class="${i <= s ? "on" : ""}"></i>`).join("")}</div><div class="lab">${t("st").map(x => `<span>${x}</span>`).join("")}</div><h2 style="margin:18px 0 4px">${o.status == "cancelled" ? "✕" : t("st")[Math.max(s, 0)]}</h2>${etaLine(o)}<p class="mut">${o.lines.map(l => `${l.qty}× ${esc(ln(l, L))}${l.options.length ? " (" + lo(l, L).map(esc).join(", ") + ")" : ""}`).join(" · ")}</p>${o.tip_cents ? `<p class="mut" style="margin-top:6px">${t("tip")}: ${eur(o.tip_cents)}</p>` : ""}<p style="margin-top:12px;font-weight:900">${o.paid ? "✓ " + t("paid") : t("paynow") + ": " + eur(o.total_cents + o.tip_cents)}</p></div>${o.paid ? `<a class="btn ghost" style="display:block;text-align:center;text-decoration:none;margin-top:14px" href="/r/${SLUG}/receipt/${code}?lang=${L}">${t("rc")}</a>` : ""}${canCall() ? `<button class="btn ghost" data-call style="width:100%;margin-top:14px">${t("call")}</button>` : ""}${o.status == "new" && !o.paid ? `<button class="btn ghost" style="width:100%;margin-top:14px" id="mdf">${t("modify")}</button>` : ""}${o.status == "new" ? `<button class="btn tom" style="width:100%;margin-top:14px" id="cx">${t("cancel")}</button>` : ""}<button class="btn ghost" style="width:100%;margin-top:14px" id="nw">${t("nw")}</button></main>`;
-          rateBox(o); const mdf = $("#mdf"); if (mdf) mdf.onclick = () => { localStorage.setItem("edit-" + SLUG, "1"); location.reload() }; const cx = $("#cx"); if (cx) cx.onclick = async () => { if (confirm(t("cconf"))) { try { await api(`/track/${code}/cancel`, { method: "POST" }); draw() } catch (e) { draw() } } }; $("#nw").onclick = () => { localStorage.removeItem("trk-" + SLUG); clearInterval(poll); stop && stop(); location.reload() }
+          $("#view").innerHTML = `<main style="padding-top:10px">${o.status == "ready" ? `<div class="card" style="border-color:var(--pist);text-align:center;margin-bottom:12px;font-weight:900;font-size:1.2rem">${t("ready")}</div>` : ""}<div class="card" style="text-align:center"><p class="mut">${t("pn")}</p><div class="big">#${o.number}</div><div class="steps">${[0, 1, 2, 3].map(i => `<i class="${i <= s ? "on" : ""}"></i>`).join("")}</div><div class="lab">${t("st").map(x => `<span>${x}</span>`).join("")}</div><h2 style="margin:18px 0 4px">${o.status == "cancelled" ? "✕" : t("st")[Math.max(s, 0)]}</h2>${etaLine(o)}<p class="mut">${o.lines.map(l => `${l.qty}× ${esc(ln(l, L))}${l.options.length ? " (" + lo(l, L).map(esc).join(", ") + ")" : ""}`).join(" · ")}</p>${o.tip_cents ? `<p class="mut" style="margin-top:6px">${t("tip")}: ${eur(o.tip_cents)}</p>` : ""}<p style="margin-top:12px;font-weight:900">${o.paid ? "✓ " + t("paid") : (o.channel == "delivery" ? tr("dvPayCod") : t("paynow")) + ": " + eur(o.total_cents + o.tip_cents)}</p></div>${o.paid ? `<a class="btn ghost" style="display:block;text-align:center;text-decoration:none;margin-top:14px" href="/r/${SLUG}/receipt/${code}?lang=${L}">${t("rc")}</a>` : ""}${canCall() ? `<button class="btn ghost" data-call style="width:100%;margin-top:14px">${t("call")}</button>` : ""}${o.status == "new" && !o.paid ? `<button class="btn ghost" style="width:100%;margin-top:14px" id="mdf">${t("modify")}</button>` : ""}${o.status == "new" ? `<button class="btn tom" style="width:100%;margin-top:14px" id="cx">${t("cancel")}</button>` : ""}<button class="btn ghost" style="width:100%;margin-top:14px" id="nw">${t("nw")}</button></main>`;
+          rateBox(o); dvTrack(o, code); const mdf = $("#mdf"); if (mdf) mdf.onclick = () => { localStorage.setItem("edit-" + SLUG, "1"); location.reload() }; const cx = $("#cx"); if (cx) cx.onclick = async () => { if (confirm(t("cconf"))) { try { await api(`/track/${code}/cancel`, { method: "POST" }); draw() } catch (e) { draw() } } }; $("#nw").onclick = () => { localStorage.removeItem("trk-" + SLUG); clearInterval(poll); stop && stop(); location.reload() }
         } catch (e) { if (e.status == 404) { localStorage.removeItem("trk-" + SLUG); location.reload() } }
       };
       await draw(); stop = live(`/ws/r/${SLUG}/track/${code}`, draw); poll = setInterval(draw, 20000)
@@ -194,9 +197,9 @@
     $("[name=nm]").value = localStorage.cname || "";
     api("/tables").then(x => { TBL.push(...x.tables); tableUI() }).catch(() => { });
     api("/menu?lang=" + L).then(async m => {
-      M = m; setCur(m.restaurant.currency); document.title = m.restaurant.name; const p = m.restaurant.name.split(" "); $("#brand").innerHTML = (m.restaurant.logo ? `<img src="/r/${SLUG}/img/${m.restaurant.logo}" alt="" style="height:40px;max-width:130px;object-fit:contain;display:block;margin-bottom:4px;border-radius:8px">` : "") + `${esc(p[0])}<br><b>${esc(p.slice(1).join(" ") || "")}</b><small id="tag"></small>`; lang(); extraUI(); const code = localStorage.getItem("trk-" + SLUG);
+      M = m; setCur(m.restaurant.currency); document.title = m.restaurant.name; const p = m.restaurant.name.split(" "); $("#brand").innerHTML = (m.restaurant.logo ? `<img src="/r/${SLUG}/img/${m.restaurant.logo}" alt="" style="height:40px;max-width:130px;object-fit:contain;display:block;margin-bottom:4px;border-radius:8px">` : "") + `${esc(p[0])}<br><b>${esc(p.slice(1).join(" ") || "")}</b><small id="tag"></small>`; lang(); extraUI(); dvInit(m); const code = localStorage.getItem("trk-" + SLUG);
       if (code && localStorage.getItem("edit-" + SLUG)) { try { const o = await api("/track/" + code); if (o.status == "new" && !o.paid) { o.lines.forEach(l => { const it = by(l.item_id); if (it) addLine(it, (l.option_ids || []).filter(Boolean), l.qty) }); EDITING = { code, number: o.number }; editMode(true, o.number); render(); return } } catch (e) { } localStorage.removeItem("edit-" + SLUG) }
-      code ? showTrack() : (render(), setTimeout(queueThumbs, 700)); pollTr()
+      code ? showTrack() : (render(), setTimeout(queueThumbs, 700)); pollTr(); dvReturn()
     }).catch(() => $("#menu").innerHTML = '<p class="err">Restaurant not found.</p>');
     /* los platos se traducen en segundo plano la primera vez que alguien pide ese idioma: se vuelve a pedir la carta unas veces */
     function pollTr(n = 0) { if (!M || !M.translating || n >= 4) return; setTimeout(async () => { try { const m = await api("/menu?lang=" + L); M = m; if (m.translating) pollTr(n + 1); else render() } catch (e) { } }, 5000) }

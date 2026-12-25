@@ -25,6 +25,8 @@ class Restaurant(SQLModel, table=True):
     reservations_on: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); paper_mm: int = Field(default=80, sa_column_kwargs={"server_default": "80"})
     wifi_on: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); wifi_ssid: str = Field(default="", sa_column_kwargs={"server_default": ""}); wifi_pass: str = Field(default="", sa_column_kwargs={"server_default": ""})
     wifi_sec: str = Field(default="WPA", sa_column_kwargs={"server_default": "WPA"}); wifi_hidden: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    stripe_on: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); stripe_key: str = Field(default="", sa_column_kwargs={"server_default": ""})  # clave secreta de Stripe, cifrada
+    rest_lat: Optional[float] = None; rest_lng: Optional[float] = None  # ubicacion del local (mapa de reparto)
 class Org(SQLModel, table=True):  # un dueno con varias sedes
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = ""; owner_email: str = Field(default="", index=True); created_at: Optional[NaiveDatetime] = Field(default_factory=now)
@@ -72,6 +74,16 @@ class Order(SQLModel, table=True):
     total_cents: int = 0; created_at: NaiveDatetime = Field(default_factory=now)
     phone: str = Field(default="", sa_column_kwargs={"server_default": ""}); address: str = Field(default="", sa_column_kwargs={"server_default": ""})
     delivery_fee_cents: int = Field(default=0, sa_column_kwargs={"server_default": "0"}); request_id: Optional[str] = Field(default=None, index=True)
+    cust_lat: Optional[float] = None; cust_lng: Optional[float] = None  # pin GPS que compartio el cliente
+    rider_id: Optional[int] = Field(default=None, index=True); rider_name: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    dstatus: str = Field(default="", sa_column_kwargs={"server_default": ""})  # "" | assigned | picked | delivered
+    rider_eta_min: int = Field(default=0, sa_column_kwargs={"server_default": "0"})  # minutos de viaje que da el repartidor
+    eta_set_at: Optional[NaiveDatetime] = None; assigned_at: Optional[NaiveDatetime] = None; picked_at: Optional[NaiveDatetime] = None; delivered_at: Optional[NaiveDatetime] = None
+    cust_ok: int = Field(default=0, sa_column_kwargs={"server_default": "0"})  # 1 = el cliente confirmo que lo recibio, 2 = dijo que hay un problema
+    stripe_session: str = Field(default="", sa_column_kwargs={"server_default": ""})
+class RiderPos(SQLModel, table=True):
+    user_id: int = Field(primary_key=True); restaurant_id: int = Field(index=True)
+    lat: float; lng: float; acc: int = 0; updated_at: NaiveDatetime = Field(default_factory=now)
 class OrderLine(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     order_id: int = Field(foreign_key="order.id", index=True)

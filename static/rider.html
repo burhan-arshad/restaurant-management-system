@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="theme-color" content="#170f2b">
+    <title>Rider</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+    <div class="top">
+        <div class="brand"><span data-i="rdTitle"></span><br><b id="rn">Live</b><small id="cnt"></small></div>
+        <div style="display:grid;gap:8px;justify-items:end"><button class="btn ghost sm" id="out" hidden data-i="logout"></button></div>
+    </div>
+    <div id="login" hidden></div>
+    <main id="app" hidden style="padding-bottom:50px">
+        <div class="rdbar" id="bar"></div>
+        <div id="list"></div>
+    </main>
+    <script src="/static/common.js"></script>
+    <script>
+        ap(); langBox();
+        let OS = [], ME = null, stop, poll, watchId = null, lastSent = 0, wake = null, GEO = "off"; const esc2 = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+        const fmt = (k, o = {}) => Object.entries(o).reduce((s, [a, b]) => s.replace("{" + a + "}", b), tr(k));
+        const nav = o => "https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=" + (o.lat != null ? o.lat + "," + o.lng : encodeURIComponent(o.address));
+        function bar() { $("#bar").innerHTML = GEO == "on" ? "🟢 " + esc2(tr("rdShareOn")) : GEO == "blocked" ? "🔴 " + esc2(tr("rdShareBlocked")) : "⚪ " + esc2(tr("rdShareOff")); if (GEO == "on") $("#bar").title = tr("rdShareHelp") }
+        function draw() {
+            $("#cnt").textContent = OS.length ? " " + OS.length : ""; bar();
+            if (!OS.length) { $("#list").innerHTML = `<p class="mut" style="text-align:center;margin-top:30px">${esc2(tr("rdNone"))}</p><p class="mut" style="text-align:center;font-size:.85rem;margin-top:8px">${esc2(tr("rdShareHelp"))}</p>`; return }
+            const keep = {}; document.querySelectorAll("[data-eta]").forEach(i => keep[i.dataset.eta] = i.value);
+            $("#list").innerHTML = OS.map(o => {
+                const ready = o.status == "ready", picked = o.dstatus == "picked", eta = keep[o.id] ?? (o.rider_eta_min || 15);
+                const pay = o.paid ? `<span class="pill p-paid">${esc2(tr("rdPaid"))}</span>` : `<span class="pill p-unpaid">${esc2(fmt("rdCollect", { a: eur(o.to_collect_cents) }))}</span>`;
+                const k = picked ? "" : `<p class="mut" style="margin:6px 0">${ready ? "✅ " + esc2(tr("rdKReady")) : "⏳ " + esc2(fmt("rdKWait", { n: o.kitchen_left_min }))}</p>`;
+                return `<div class="rdc"><div class="h"><span class="n">#${o.number}</span>${pay}</div>
+          <p style="font-size:1.1rem;font-weight:800">${esc2(o.name)}</p>
+          <p class="mut" style="margin:4px 0">${esc2(tr("rdTo"))}: ${esc2(o.address)}</p>${o.note ? `<p class="mut">${esc2(tr("rdNote"))}: ${esc2(o.note)}</p>` : ""}
+          <p style="margin:6px 0;font-size:.95rem">${esc2(o.summary)}</p>${k}
+          <div class="row" style="margin:8px 0"><a class="btn ghost" href="tel:${esc2(o.phone)}">📞 ${esc2(tr("rdCall"))}</a><a class="btn" target="_blank" rel="noopener" href="${esc2(nav(o))}">🧭 ${esc2(tr("rdNav"))}</a></div>
+          <div class="row" style="margin:8px 0;align-items:end"><label style="flex:1">${esc2(tr("rdEta"))}<input type="number" inputmode="numeric" min="1" max="180" value="${esc2(eta)}" data-eta="${o.id}"></label><button class="btn ghost" data-set="${o.id}">${esc2(tr("rdEtaSet"))}</button></div>
+          ${picked ? `<button class="btn rdbtn" data-del="${o.id}">✔ ${esc2(tr("rdDeliver"))}</button>` : `<button class="btn rdbtn" data-pick="${o.id}" ${ready ? "" : "disabled"}>📦 ${esc2(tr("rdPickup"))}</button>${ready ? "" : `<p class="mut" style="font-size:.8rem;margin-top:4px">${esc2(tr("rdNotReady"))}</p>`}`}</div>`
+            }).join("")
+        }
+        async function load() { try { OS = await api("/rider/orders", {}, 1); draw(); geo() } catch (e) { if (e.status == 401 || e.status == 403) start() } }
+        document.addEventListener("click", async e => {
+            const b = e.target.closest("button"); if (!b) return; const id = b.dataset.pick || b.dataset.del || b.dataset.set; if (!id) return; b.disabled = true;
+            try {
+                if (b.dataset.set) { const v = +document.querySelector(`[data-eta="${id}"]`).value; await api(`/rider/orders/${id}/eta`, { method: "POST", body: { minutes: v } }, 1); b.textContent = "✓ " + tr("rdEtaOk"); setTimeout(load, 1200); return }
+                if (b.dataset.pick) await api(`/rider/orders/${id}/pickup`, { method: "POST" }, 1);
+                if (b.dataset.del) { if (!confirm(tr("rdConfirm"))) { b.disabled = false; return } await api(`/rider/orders/${id}/delivered`, { method: "POST" }, 1) }
+                await load()
+            } catch (x) { b.disabled = false; if (x.detail == "not_ready") alert(tr("rdNotReady")); load() }
+        });
+        /* ubicacion en vivo: solo mientras hay entregas asignadas y la pagina esta abierta */
+        function geo() {
+            const want = OS.length > 0 && navigator.geolocation;
+            if (want && watchId == null) {
+                watchId = navigator.geolocation.watchPosition(p => {
+                    GEO = "on"; bar(); const t = Date.now(); if (t - lastSent < 8000) return; lastSent = t;
+                    api("/rider/location", { method: "POST", body: { lat: +p.coords.latitude.toFixed(6), lng: +p.coords.longitude.toFixed(6), acc: Math.round(p.coords.accuracy || 0) } }, 1).catch(() => { })
+                }, err => { GEO = err.code == 1 ? "blocked" : "off"; bar() }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+                try { navigator.wakeLock && navigator.wakeLock.request("screen").then(w => wake = w).catch(() => { }) } catch (e) { }
+            }
+            if (!want && watchId != null) { navigator.geolocation.clearWatch(watchId); watchId = null; GEO = "off"; bar(); try { wake && wake.release() } catch (e) { } wake = null }
+        }
+        document.addEventListener("visibilitychange", () => { if (document.visibilityState == "visible") { if (watchId != null && !wake) try { navigator.wakeLock && navigator.wakeLock.request("screen").then(w => wake = w).catch(() => { }) } catch (e) { } load() } });
+        async function run() { $("#app").hidden = false; $("#out").hidden = false; try { ME = await api("/rider/me", {}, 1); setCur(ME.currency); $("#rn").textContent = ME.restaurant } catch (e) { return start() } load(); stop = live(`/ws/r/${SLUG}/rider`, load, localStorage.getItem("tok-" + SLUG)); poll = setInterval(load, 15000) }
+        function start() { stop && stop(); clearInterval(poll); $("#app").hidden = true; $("#out").hidden = true; loginUI() }
+        $("#out").onclick = () => { localStorage.removeItem("tok-" + SLUG); clearCaches(); location.reload() }; loadInfo();
+        localStorage.getItem("tok-" + SLUG) ? run() : start();
+    </script>
+</body>
+
+</html>
