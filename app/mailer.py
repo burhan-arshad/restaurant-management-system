@@ -11,7 +11,7 @@ def provider():
     return ""
 def configured(): return bool(provider() and sender())
 def sender(): return os.getenv("MAIL_FROM") or os.getenv("SMTP_FROM") or os.getenv("SMTP_USER") or ""
-def _name(): return os.getenv("MAIL_FROM_NAME", "StarOps")
+def _name(): return os.getenv("MAIL_FROM_NAME", "StarOps by BM Technologies")
 
 def send(to, subject, body, data=None, fname="", subtype="pdf"):
     """Envia un correo o lanza RuntimeError. `data` = bytes adjuntos (opcional)."""

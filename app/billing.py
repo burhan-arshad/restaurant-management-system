@@ -77,7 +77,7 @@ def stripe_post(path, data):
 def stripe_checkout(r, p, cycle, base):
     d = {"mode": "subscription", "success_url": f"{base}/r/{r.slug}/admin#set", "cancel_url": f"{base}/r/{r.slug}/admin#set", "client_reference_id": str(r.id), "line_items[0][quantity]": "1",
          "line_items[0][price_data][currency]": "eur", "line_items[0][price_data][unit_amount]": str(price_cents(r, p, cycle)), "line_items[0][price_data][recurring][interval]": "year" if cycle == "year" else "month",
-         "line_items[0][price_data][product_data][name]": f"StarOps {p.name}", "metadata[restaurant_id]": str(r.id), "metadata[plan]": p.code, "metadata[cycle]": cycle,
+         "line_items[0][price_data][product_data][name]": f"StarOps {p.name} (BM Technologies)", "metadata[restaurant_id]": str(r.id), "metadata[plan]": p.code, "metadata[cycle]": cycle,
          "subscription_data[metadata][restaurant_id]": str(r.id), "subscription_data[metadata][plan]": p.code, "subscription_data[metadata][cycle]": cycle}
     if r.stripe_customer_id: d["customer"] = r.stripe_customer_id
     elif r.billing_email: d["customer_email"] = r.billing_email

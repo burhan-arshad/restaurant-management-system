@@ -25,6 +25,7 @@ function dvInit(M) {
     if (del) { if (cur && (cur.value == "card_counter")) cash.checked = true; const l = dvq("#l_c"); if (l) l.dataset.o = l.dataset.o || l.textContent, l.textContent = tr("dvPayCod") }
     else { if (cur && cur.value == "online") cash.checked = true; const l = dvq("#l_c"); if (l && l.dataset.o) l.textContent = l.dataset.o }
     dvq("#dvgps").hidden = !del;
+    const lon = dvq("#l_on"); if (lon) lon.hidden = del && online;  // "online payment: coming soon" no longer applies when Stripe is on
   };
   document.querySelectorAll("[name=ch]").forEach(r => r.addEventListener("change", sync)); sync(); setTimeout(sync, 400)
 }

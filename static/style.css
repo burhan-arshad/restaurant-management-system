@@ -1267,3 +1267,4 @@ input, select, textarea, button { max-width: 100% }
 .rdbar{position:sticky;top:0;z-index:5;padding:10px 14px;margin-bottom:12px;border-radius:12px;background:#241a45;font-weight:700}
 .rdc .rdbtn:disabled{background:#3b2d6b;color:#d9ccff;opacity:.8;box-shadow:none}
 #x-dlv a{color:var(--pist)}
+.pwr{text-align:center;color:var(--mut);font-size:.72rem;letter-spacing:.06em;margin:26px 0 90px;opacity:.8}.pwr b{color:var(--ink)}

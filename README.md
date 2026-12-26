@@ -194,3 +194,7 @@ Migration 0014 adds the columns.
 - Migration `0015_riders`. New files: `app/delivery.py`, `static/rider.html`, `static/delivery.js`, `static/delivery-admin.js`. Service worker cache `starops-v7`. Tests: 26 (SQLite and PostgreSQL).
 - Limits: a web page cannot track in the background — the rider must keep the page open (screen on). A native app would be needed for real background tracking. OpenStreetMap's public tile server is for light use; for many restaurants switch to a paid tile provider.
 - v1.7.1: map tiles now send the site as Referer (`referrerPolicy: "origin"`), which OpenStreetMap requires (the global `Referrer-Policy: same-origin` header made it answer 403 "Access blocked"); rider "Picked up" button text colour fixed (CSS class clash with `.big`); service worker cache `starops-v8`.
+
+- v1.7.2: branding. The company behind the system is **BM Technologies**: shown in the home page header and footer, pricing and sign-up footers, a small "Powered by BM Technologies" line on the customer menu and on the owner, kitchen, waiter and rider panels, the e-mail sender name (`MAIL_FROM_NAME`, default "StarOps by BM Technologies") and the Stripe plan name. Restaurant invoices and receipts do not carry it.
+- v1.7.2 fixes: the kitchen shows the rider's name instead of a "Delivered" button on a delivery order that has a rider; the waiter's "Ready to serve" list no longer includes delivery orders.
+- Team list showed "undefined" as role for riders; now shows Rider (delivery). Service worker cache bumped to v11.

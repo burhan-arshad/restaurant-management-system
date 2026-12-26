@@ -37,6 +37,7 @@
                     planes y precios / See plans and pricing</a></p>
         </div>
     </main>
+    <p class="pwr">StarOps by <b>BM Technologies</b></p>
     <script src="/static/common.js"></script>
     <script>
         ap(); langBox(); $("#lang").innerHTML = langOptions(LG); fetch("/api/languages").then(r => r.json()).then(L => { $("#lang").innerHTML = langOptions(LG, L) }).catch(() => { }); $("#cur").innerHTML = curOptions(TZ_CUR[myTZ()] || ""); $("#tz").innerHTML = tzOptions(myTZ());
